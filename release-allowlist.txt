@@ -5,6 +5,7 @@
 .gitignore
 .env.example
 CHANGELOG.md
+CITATION.cff
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 Dockerfile
@@ -62,4 +63,6 @@ scripts/*.sh
 infra/gcp/*.yaml
 infra/gcp/*.sh
 docs/**/*.md
+docs/assets/*.gif
 docs/demo/evidence/*.json
+docs/demo/evidence/*.html
