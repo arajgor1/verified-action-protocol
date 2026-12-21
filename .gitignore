@@ -21,6 +21,13 @@ release-out/
 *.pfx
 *-key.json
 *credentials*
+!packages/credentials/
+!packages/credentials/**
+!apps/api/src/credentials-resolver.ts
+!tests/unit/credentials.test.ts
+!tests/conformance/credentials.test.ts
+!tests/faults/credentials-revocation.test.ts
+!tests/security/credentials-security.test.ts
 *secret*
 !**/redact*
 id_rsa*
