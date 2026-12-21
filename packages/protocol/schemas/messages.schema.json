@@ -538,7 +538,11 @@
         "prov": { "type": "object" },
         "mermaid": { "type": "string", "maxLength": 524288 },
         "summary": { "$ref": "#/$defs/lineage_summary" },
-        "signature": { "$ref": "common.schema.json#/$defs/compact_jws" },
+        "signature": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+          "maxLength": 524288
+        },
         "issuer": { "type": "string", "format": "uri", "maxLength": 512 },
         "kid": { "type": "string", "minLength": 1, "maxLength": 128 }
       }

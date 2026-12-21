@@ -1,10 +1,13 @@
 import "../../scripts/cloud-guard.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { HttpCredentialResolver } from "@verified-action-protocol/api";
 import {
   generateEphemeralSigningKey,
@@ -141,7 +144,7 @@ describe("ADR 0009 conformance: two-deployment credential mint, delegation, exec
       writeFileSync(receiptFile, JSON.stringify(signed));
       const cli = path.join(ROOT, "packages/sdk/dist/cli.js");
 
-      const credOut = execFileSync(
+      const { stdout: credOut } = await execFileAsync(
         process.execPath,
         [cli, "credential", "verify", "--chain", chainFile, "--jwks", `${issuer.apiUrl}/.well-known/vap/jwks.json`, "--audience", receiver.apiUrl, "--subject", AGENT.id],
         { encoding: "utf8" },
@@ -150,7 +153,7 @@ describe("ADR 0009 conformance: two-deployment credential mint, delegation, exec
       assert.equal(credParsed.valid, true);
       assert.equal(credParsed.chain_digest, minted.chain_digest);
 
-      const recOut = execFileSync(
+      const { stdout: recOut } = await execFileAsync(
         process.execPath,
         [cli, "receipt", "verify", "--receipt", receiptFile, "--jwks", `${receiver.apiUrl}/.well-known/vap/jwks.json`, "--issuer", receiver.apiUrl],
         { encoding: "utf8" },

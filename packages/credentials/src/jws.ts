@@ -55,8 +55,8 @@ export interface DecodedJwsParts {
 }
 
 /** Parses compact JWS structure without trusting its signature. Validates strict 3-segment format. */
-export function decodeJwsParts(token: string): DecodedJwsParts {
-  if (typeof token !== "string" || token.length === 0 || token.length > 16_384) {
+export function decodeJwsParts(token: string, maxBytes = 524_288): DecodedJwsParts {
+  if (typeof token !== "string" || token.length === 0 || token.length > maxBytes) {
     throw new VapError("CREDENTIAL_INVALID", "JWS must be a non-empty string within size bounds");
   }
   const m = COMPACT_JWS_RE.exec(token);
@@ -88,7 +88,8 @@ export async function verifyJws<T>(
   expectedTyp: VapJwsTyp,
   resolveKey: (kid: string, payload: Record<string, unknown>) => KeyObject | null | Promise<KeyObject | null>,
 ): Promise<{ header: JwsHeader; payload: T; digest: string }> {
-  const { header, payload, signingInput, signature } = decodeJwsParts(token);
+  const maxBytes = expectedTyp === "vap-lineage+jwt" ? 524_288 : 16_384;
+  const { header, payload, signingInput, signature } = decodeJwsParts(token, maxBytes);
 
   if ("crit" in header) {
     throw new VapError("CREDENTIAL_INVALID", "JWS crit header is not permitted");
