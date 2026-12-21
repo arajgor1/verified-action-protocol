@@ -20,7 +20,7 @@ cd "$C/app"
 printf '@%s:registry=http://127.0.0.1:9/\n' "$SCOPE" > .npmrc
 printf '{ "name": "vap-consumer-check", "version": "0.0.0", "private": true, "type": "module" }\n' > package.json
 TGZ=("$PKGS"/"$SCOPE"-*.tgz)
-[ "${#TGZ[@]}" -eq 5 ] || { echo "expected 5 package tarballs in $PKGS, found ${#TGZ[@]}"; exit 1; }
+[ "${#TGZ[@]}" -eq 6 ] || { echo "expected 6 package tarballs in $PKGS, found ${#TGZ[@]}"; exit 1; }
 echo "== npm install (default options) of: $(cd "$PKGS" && ls "$SCOPE"-*.tgz | tr '\n' ' ')"
 # HTTP log kept so the report shows every registry request (the blocked scope fails closed).
 npm install --no-audit --no-fund --loglevel=http "${TGZ[@]}" 2> "$C/npm-http.log" || { cat "$C/npm-http.log"; exit 1; }
@@ -44,7 +44,7 @@ echo "== every package of the scope comes from the local tarballs"
 node -e '
   const lock = require(process.cwd() + "/package-lock.json");
   const scoped = Object.entries(lock.packages).filter(([k]) => k.includes("node_modules/@" + process.argv[1] + "/"));
-  if (scoped.length !== 5) { console.log("FAIL: expected 5 scoped packages, found " + scoped.length); process.exit(1); }
+  if (scoped.length !== 6) { console.log("FAIL: expected 6 scoped packages, found " + scoped.length); process.exit(1); }
   for (const [k, v] of scoped) {
     if (!String(v.resolved ?? "").startsWith("file:")) { console.log("FAIL: " + k + " resolved from " + v.resolved); process.exit(1); }
     console.log("ok: " + k + " " + v.version + " <- " + v.resolved.replace(/^.*\//, ""));
