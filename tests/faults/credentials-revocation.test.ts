@@ -45,11 +45,9 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
     let receiverRef: Harness | null = null;
     receiver = await startHarness({
       mutateConfig: (cfg) => {
-        for (const a of cfg.http_adapters) {
-          for (const act of a.actions) {
-            if (act.id === "issues.create") act.cost = { unit: "usd", per_call: 1, per_item: 0 };
-          }
-        }
+        const http = cfg.http![0];
+        const createAction = http.actions.find((a) => a.id === "issues.create")!;
+        createAction.cost = { unit: "usd", per_call: 1, per_item: 0 };
       },
       coordinator: {
         deploymentId: "receiver-fault",
