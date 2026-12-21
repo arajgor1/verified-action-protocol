@@ -46,7 +46,7 @@ function baseScope(over: Partial<CredentialScope> = {}): CredentialScope {
   };
 }
 
-function makeClaims(over: Partial<GrantCredentialClaims> & { vap?: Partial<GrantCredentialClaims["vap"]> } = {}): GrantCredentialClaims {
+function makeClaims(over: Partial<Omit<GrantCredentialClaims, "vap">> & { vap?: Partial<GrantCredentialClaims["vap"]> } = {}): GrantCredentialClaims {
   const now = Math.floor(Date.now() / 1000);
   const { vap: vapOver, ...rest } = over;
   return {
