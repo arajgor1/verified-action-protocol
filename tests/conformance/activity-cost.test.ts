@@ -185,7 +185,7 @@ describe("cost budgets: estimation, reservation, settlement, unknown retention, 
     assert.deepEqual(cancelled.cost, { unit: "USD", reserved: 0, actual: 0, settled: true });
 
     // Budget is free again; now drop response so operation stays unknown
-    await h.fault("drop_after_apply");
+    await h.fault("lost_reply", { count: 1 });
     const pDrop = await h.agent.prepare({ task_id: task.id, action_id: "issues.create", arguments: { title: "dropped", owner: "alice" } });
     const { operation: opDrop } = await h.agent.execute(pDrop.id, key("drop-cost"));
     await h.coordinator.dispatch(opDrop.id, "test-worker");
@@ -201,7 +201,7 @@ describe("cost budgets: estimation, reservation, settlement, unknown retention, 
     );
 
     // Clear fault and reconcile -> settles to actual 0.15 USD
-    await h.fault("none");
+    await h.fault("clear");
     const rec = await h.agent.reconcile(opDrop.id);
     assert.equal(rec.resolution, "found_applied");
     assert.deepEqual(rec.operation.cost, { unit: "USD", reserved: 0.15, actual: 0.15, settled: true });
@@ -216,11 +216,11 @@ describe("cost budgets: estimation, reservation, settlement, unknown retention, 
     const task = await h.task(grant, [], { actions: ["issues.create_metered"], resources: ["issue://issue-tracker/*"] });
 
     // First call reserves 5 api_credits (cap 6 -> second call would be refused while unsettled)
-    const p1 = await h.agent.prepare({ task_id: task.id, action_id: "issues.create_metered", arguments: { title: "m1", owner: "alice" } });
+    const p1 = await h.agent.prepare({ task_id: task.id, action_id: "issues.create_metered", arguments: { title: "metered-1", owner: "alice" } });
     const { operation: op1 } = await h.agent.execute(p1.id, key("m1"));
     assert.deepEqual(op1.cost, { unit: "api_credits", reserved: 5, actual: null, settled: false });
 
-    const p2 = await h.agent.prepare({ task_id: task.id, action_id: "issues.create_metered", arguments: { title: "m2", owner: "alice" } });
+    const p2 = await h.agent.prepare({ task_id: task.id, action_id: "issues.create_metered", arguments: { title: "metered-2", owner: "alice" } });
     await assert.rejects(
       h.agent.execute(p2.id, key("m2-early")),
       (e: unknown) => e instanceof VapError && e.code === "LIMIT_EXCEEDED" && e.details.denial_reason === "cost_budget_exceeded",
@@ -229,6 +229,7 @@ describe("cost budgets: estimation, reservation, settlement, unknown retention, 
     // After dispatch, actual cost is 1 api_credits (1 + 5 <= 6), so p2 now succeeds!
     await h.drain();
     const done1 = await h.agent.getOperation(op1.id);
+    assert.equal(done1.execution_status, "completed");
     assert.deepEqual(done1.cost, { unit: "api_credits", reserved: 5, actual: 1, settled: true });
 
     const { operation: op2 } = await h.agent.execute(p2.id, key("m2-after"));
