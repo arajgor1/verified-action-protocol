@@ -286,6 +286,10 @@
         "actual": { "anyOf": [{ "$ref": "#/$defs/cost_amount" }, { "type": "null" }] },
         "settled": { "type": "boolean" }
       }
+    },
+    "lineage_format": {
+      "type": "string",
+      "enum": ["prov", "mermaid"]
     }
   }
 }

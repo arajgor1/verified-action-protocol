@@ -27,6 +27,7 @@ test("TypeScript enums match the JSON Schema enums exactly (no drift)", () => {
     ["error_code", P.ERROR_CODES],
     ["denial_reason", P.DENIAL_REASONS],
     ["activity_result", P.ACTIVITY_RESULTS],
+    ["lineage_format", P.LINEAGE_FORMATS],
   ];
   for (const [def, values] of pairs) assert.deepEqual(common[def].enum, [...values], def);
   const eventEnum = ((schemas["event.schema.json"].properties as Record<string, { enum?: string[] }>).type).enum;

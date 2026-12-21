@@ -173,6 +173,22 @@ export function createApiServer(deps: ApiDeps): http.Server {
       handler: async (ctx, [id]) => ({ status: 201, body: await c.reviseTask(P(ctx), id, await body<TaskReviseRequest>(ctx, "messages#task_revise_request")), schema: "task" }),
     },
     { method: "GET", pattern: new RegExp(`^/v1/tasks/${ID}/outcome$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.taskOutcome(P(ctx), id), schema: "messages#task_outcome" }) },
+    {
+      method: "GET",
+      pattern: new RegExp(`^/v1/tasks/${ID}/lineage$`),
+      auth: true,
+      handler: async (ctx, [id]) => {
+        const formatRaw = ctx.url.searchParams.get("format") ?? "prov";
+        if (formatRaw !== "prov" && formatRaw !== "mermaid") {
+          throw new VapError("INVALID_ARGUMENT", "format must be prov or mermaid");
+        }
+        const signed = ctx.url.searchParams.get("signed") === "true";
+        if (signed) {
+          throw new VapError("CAPABILITY_UNAVAILABLE", "lineage signing requires a configured deployment signing key");
+        }
+        return { status: 200, body: await c.taskLineage(P(ctx), id, formatRaw), schema: "messages#lineage_response" };
+      },
+    },
     // discovery and observation
     { method: "POST", pattern: /^\/v1\/observations$/, auth: true, handler: async (ctx) => ({ status: 200, body: await c.observe(P(ctx), await body<ObservationRequest>(ctx, "messages#observation_request")), schema: "observation" }) },
     {

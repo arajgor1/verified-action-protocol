@@ -5,6 +5,7 @@ import path from "node:path";
 import { VapError } from "@verified-action-protocol/protocol";
 import type { Operation, Receipt } from "@verified-action-protocol/protocol";
 import { VapClient } from "./client.js";
+import { renderLineageHtml } from "./lineage-html.js";
 import { tokenFromEnv } from "./tokens.js";
 
 /**
@@ -140,6 +141,46 @@ async function taskInspect(id: string, flags: Record<string, string | true>): Pr
   for (const op of ops) out(`    ${op.id} ${op.action_id} [${badge(op)}]`);
 }
 
+async function lineageExport(flags: Record<string, string | true>): Promise<void> {
+  const taskId = typeof flags.task === "string" ? flags.task : "";
+  if (!taskId) throw new Error("usage: vap lineage export --task <task_id> [--format prov|mermaid] [--html <file>] [--out <file>] [--signed]");
+  const format = typeof flags.format === "string" ? flags.format : "prov";
+  if (format !== "prov" && format !== "mermaid") throw new Error("--format must be prov or mermaid");
+  const signed = flags.signed === true;
+  const htmlFile = typeof flags.html === "string" ? flags.html : null;
+  const outFile = typeof flags.out === "string" ? flags.out : null;
+  const c = client();
+
+  if (htmlFile) {
+    const provRes = await c.taskLineage(taskId, "prov", { signed });
+    const mmdRes = await c.taskLineage(taskId, "mermaid");
+    if (!provRes.prov || !mmdRes.mermaid) throw new Error("lineage export returned an incomplete payload");
+    const html = renderLineageHtml({
+      taskId,
+      generatedAt: provRes.generated_at,
+      prov: provRes.prov,
+      mermaid: mmdRes.mermaid,
+      summary: provRes.summary,
+      signature: provRes.signature,
+    });
+    const dir = path.dirname(path.resolve(htmlFile));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(htmlFile, html, "utf8");
+    out(`wrote offline lineage HTML for ${taskId} to ${htmlFile}`);
+    if (!outFile && !flags.format) return;
+  }
+
+  const res = await c.taskLineage(taskId, format, { signed: signed && format === "prov" });
+  const text = format === "mermaid" ? (res.mermaid ?? "") : JSON.stringify(res.prov, null, 2);
+  if (outFile) {
+    mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    writeFileSync(outFile, text, "utf8");
+    out(`wrote ${format} lineage for ${taskId} to ${outFile}`);
+  } else {
+    out(text);
+  }
+}
+
 async function doctor(flags: Record<string, string | true>): Promise<void> {
   const major = Number(process.versions.node.split(".")[0]);
   out(`node ${process.versions.node} ${major === 24 ? "ok" : "(expected Node 24 LTS)"}`);
@@ -226,6 +267,7 @@ async function main(): Promise<void> {
   if (a === "doctor") return doctor(flags);
   if (a === "task" && b === "inspect" && c) return taskInspect(c, flags);
   if (a === "operation" && b === "inspect" && c) return operationInspect(c, flags);
+  if (a === "lineage" && b === "export") return lineageExport(flags);
   if (a === "cloud" && b === "demo") {
     const commit = (await run("git", ["rev-parse", "HEAD"], { capture: true })).trim();
     await cloudBuild("infra/gcp/cloudbuild.demo.yaml", { _RUN_ID: runId(), _COMMIT_SHA: commit }, await sourceArchive(commit));
@@ -259,7 +301,7 @@ async function main(): Promise<void> {
     await cloudBuild("infra/gcp/cloudbuild.release.yaml", { _RUN_ID: runId(), _COMMIT_SHA: commit }, await sourceArchive(commit, true));
     return;
   }
-  out("usage: vap doctor [--remote] | task inspect <id> | operation inspect <id> [--evidence] [--events] | cloud demo | cloud test --suite <s> --commit <sha> | cloud deploy --environment staging --image <digest> | cloud cleanup --run <id> | release check --commit <sha>");
+  out("usage: vap doctor [--remote] | task inspect <id> | operation inspect <id> [--evidence] [--events] | lineage export --task <id> [--format prov|mermaid] [--html <file>] | cloud demo | cloud test --suite <s> --commit <sha> | cloud deploy --environment staging --image <digest> | cloud cleanup --run <id> | release check --commit <sha>");
   process.exitCode = 2;
 }
 

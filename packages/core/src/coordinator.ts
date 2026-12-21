@@ -23,6 +23,8 @@ import type {
   Grant,
   GrantCreateRequest,
   HumanEvidenceRequest,
+  LineageFormat,
+  LineageResponse,
   Observation,
   ObservationRequest,
   Operation,
@@ -44,6 +46,8 @@ import type { ArtifactStore } from "./artifacts.js";
 import { costWithinLimit, effectiveCostLimit, estimateActionCost, fromMicros, toMicros } from "./cost.js";
 import type { CloudExecutor } from "./executor.js";
 import type { ActivityFilter, Journal, JournalTx, OutboxItem, StoredOperation, StoredPlan } from "./journal.js";
+import { buildLineageSummary, buildMermaidDiagram, buildProvDocument } from "./lineage.js";
+import type { LineageOperationBundle, LineagePlanBundle, TaskLineageInput } from "./lineage.js";
 import type { Logger } from "./log.js";
 import { silentLogger } from "./log.js";
 import { checkScopeWithinGrant, evaluateGrant, anyResourceMatch } from "./policy.js";
@@ -667,6 +671,85 @@ export class Coordinator {
       const evidence = await tx.listEvidenceForTask(task.id, task.contract_revision);
       const ops = await tx.listOperations({ task_id: task.id, limit: 1000 });
       return evaluateTaskOutcome(task, evidence, ops, this.clock());
+    });
+  }
+
+  async taskLineage(p: Principal, id: string, format: LineageFormat = "prov"): Promise<LineageResponse> {
+    if (format !== "prov" && format !== "mermaid") {
+      throw new VapError("INVALID_ARGUMENT", `unsupported lineage format ${String(format)}; expected prov or mermaid`);
+    }
+    return this.withActivity(p, "task.lineage", { task_id: id }, async (act) => {
+      const input = await this.tx(async (tx): Promise<TaskLineageInput> => {
+        const task = await tx.getTask(id);
+        if (!task) throw new VapError("NOT_FOUND", "task not found");
+        act.grant_id = task.grant_id;
+        if (!this.canRead(p, task.owner)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "task not found");
+        }
+        const grant = await tx.getGrant(task.grant_id);
+        if (!grant) throw new VapError("NOT_FOUND", "grant not found");
+        const revisions = await tx.listTaskRevisions(task.id);
+        const rawPlans = await tx.listPlansForTask(task.id, 500);
+        const plans: LineagePlanBundle[] = [];
+        for (const plan of rawPlans) {
+          const approvals = await tx.listApprovalsForPlan(plan.id);
+          const evaluation = this.evaluate(plan, task, grant, approvals);
+          plans.push({ plan, evaluation, approvals });
+        }
+        const planById = new Map(rawPlans.map((pl) => [pl.id, pl]));
+        const rawOps = await tx.listOperations({ task_id: task.id, limit: 500 });
+        const generatedAt = this.iso();
+        const operations: LineageOperationBundle[] = [];
+        for (const op of rawOps) {
+          const plan = planById.get(op.plan_id) ?? (await tx.getPlan(op.plan_id))!;
+          const attempts = await tx.listAttempts(op.id);
+          const events = await tx.listEvents(op.id, 0, 500);
+          const evidence = await tx.listEvidenceForOperation(op.id);
+          const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
+          const receipt = buildReceipt(operationView(op), plan, evidence, descriptor, generatedAt);
+          operations.push({ operation: op, receipt, attempts, events, evidence });
+        }
+        const taskEvidence = await tx.listEvidenceForTask(task.id, task.contract_revision);
+        const taskOutcome = evaluateTaskOutcome(task, taskEvidence, rawOps, this.clock());
+        const privileged = hasRole(p, "operator") || hasRole(p, "viewer");
+        const activity = await tx.listActivity({
+          task_id: task.id,
+          principal: privileged ? undefined : p.id,
+          limit: 1000,
+        });
+        return {
+          deploymentId: this.opts.deploymentId,
+          digestKey: this.opts.digestKey,
+          generatedAt,
+          grant,
+          task,
+          revisions,
+          taskOutcome,
+          plans,
+          operations,
+          activity,
+        };
+      });
+      const summary = buildLineageSummary(input);
+      if (format === "mermaid") {
+        return {
+          protocol_version: PROTOCOL_VERSION,
+          task_id: input.task.id,
+          format: "mermaid",
+          generated_at: input.generatedAt,
+          mermaid: buildMermaidDiagram(input),
+          summary,
+        };
+      }
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        task_id: input.task.id,
+        format: "prov",
+        generated_at: input.generatedAt,
+        prov: buildProvDocument(input),
+        summary,
+      };
     });
   }
 

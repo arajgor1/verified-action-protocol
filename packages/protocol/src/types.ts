@@ -11,6 +11,7 @@ import type {
   ErrorCode,
   EventType,
   ExecutionStatus,
+  LineageFormat,
   Outcome,
   PlanStatus,
   PredicateOp,
@@ -530,4 +531,66 @@ export interface HumanEvidenceRequest {
   check_id: string;
   result: CheckResult;
   note: string;
+}
+
+// W3C PROV-JSON lineage types (ADR 0010)
+export type ProvScalar = string | number | boolean | { $: string; type: string };
+export type ProvAttributeValue = ProvScalar | ProvScalar[];
+export type ProvAttributes = Record<string, ProvAttributeValue>;
+
+export interface ProvDocument {
+  prefix: Record<string, string>;
+  agent?: Record<string, ProvAttributes>;
+  entity?: Record<string, ProvAttributes>;
+  activity?: Record<string, ProvAttributes>;
+  wasGeneratedBy?: Record<string, ProvAttributes>;
+  used?: Record<string, ProvAttributes>;
+  wasAssociatedWith?: Record<string, ProvAttributes>;
+  wasAttributedTo?: Record<string, ProvAttributes>;
+  actedOnBehalfOf?: Record<string, ProvAttributes>;
+  wasDerivedFrom?: Record<string, ProvAttributes>;
+}
+
+export interface LineageSummary {
+  task_id: string;
+  goal: string;
+  owner: string;
+  grant_id: string;
+  contract_revision: number;
+  verified_complete: boolean;
+  suspended_at: string | null;
+  operations: {
+    total: number;
+    verified: number;
+    unknown: number;
+    failed: number;
+    partial: number;
+    other: number;
+  };
+  denials: {
+    total: number;
+    flagged: number;
+    by_reason: Record<string, number>;
+  };
+  cost: {
+    unit: string;
+    cap: number | null;
+    reserved: number;
+    spent: number;
+  } | null;
+  limits: {
+    operations_used: number;
+    max_operations: number | null;
+  };
+}
+
+export interface LineageResponse {
+  protocol_version: "0.1";
+  task_id: string;
+  format: LineageFormat;
+  generated_at: string;
+  prov?: ProvDocument;
+  mermaid?: string;
+  summary: LineageSummary;
+  signature?: string;
 }

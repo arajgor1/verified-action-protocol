@@ -125,6 +125,7 @@ export interface JournalTx {
   /** Compare-and-set on contract_revision; also appends to task_revisions. */
   reviseTask(task: Task, expectedRevision: number): Promise<boolean>;
   getTask(id: string): Promise<Task | null>;
+  listTaskRevisions(taskId: string): Promise<Task[]>;
   suspendTask(id: string, at: string, reason: string): Promise<Task | null>;
   resumeTask(id: string): Promise<Task | null>;
 

@@ -433,6 +433,83 @@
         "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
         "activity": { "type": "array", "items": { "$ref": "activity.schema.json" } }
       }
+    },
+    "lineage_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "goal", "owner", "grant_id", "contract_revision", "verified_complete", "suspended_at", "operations", "denials", "cost", "limits"],
+      "properties": {
+        "task_id": { "$ref": "common.schema.json#/$defs/id" },
+        "goal": { "type": "string", "maxLength": 2048 },
+        "owner": { "$ref": "common.schema.json#/$defs/principal" },
+        "grant_id": { "$ref": "common.schema.json#/$defs/id" },
+        "contract_revision": { "type": "integer", "minimum": 1 },
+        "verified_complete": { "type": "boolean" },
+        "suspended_at": { "$ref": "common.schema.json#/$defs/nullable_timestamp" },
+        "operations": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "verified", "unknown", "failed", "partial", "other"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "verified": { "type": "integer", "minimum": 0 },
+            "unknown": { "type": "integer", "minimum": 0 },
+            "failed": { "type": "integer", "minimum": 0 },
+            "partial": { "type": "integer", "minimum": 0 },
+            "other": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "denials": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "flagged", "by_reason"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "flagged": { "type": "integer", "minimum": 0 },
+            "by_reason": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+          }
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unit", "cap", "reserved", "spent"],
+              "properties": {
+                "unit": { "$ref": "common.schema.json#/$defs/cost_unit" },
+                "cap": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_amount" }, { "type": "null" }] },
+                "reserved": { "$ref": "common.schema.json#/$defs/cost_amount" },
+                "spent": { "$ref": "common.schema.json#/$defs/cost_amount" }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operations_used", "max_operations"],
+          "properties": {
+            "operations_used": { "type": "integer", "minimum": 0 },
+            "max_operations": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        }
+      }
+    },
+    "lineage_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "task_id", "format", "generated_at", "summary"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "task_id": { "$ref": "common.schema.json#/$defs/id" },
+        "format": { "$ref": "common.schema.json#/$defs/lineage_format" },
+        "generated_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "prov": { "type": "object" },
+        "mermaid": { "type": "string", "maxLength": 524288 },
+        "summary": { "$ref": "#/$defs/lineage_summary" },
+        "signature": { "type": "string", "maxLength": 16384 }
+      }
     }
   }
 }

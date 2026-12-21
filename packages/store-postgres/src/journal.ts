@@ -217,6 +217,14 @@ class PgTx implements JournalTx {
     return r ? rowToTask(r) : null;
   }
 
+  async listTaskRevisions(taskId: string): Promise<Task[]> {
+    const rows = await this.many<{ body: Task }>(
+      "SELECT body FROM task_revisions WHERE task_id = $1 ORDER BY contract_revision ASC",
+      [taskId],
+    );
+    return rows.map((r) => r.body);
+  }
+
   async suspendTask(id: string, at: string, reason: string): Promise<Task | null> {
     const r = await this.one<{ body: Task; suspended_at: Date | string | null; suspension_reason: string | null }>(
       "UPDATE tasks SET suspended_at = COALESCE(suspended_at, $2), suspension_reason = COALESCE(suspension_reason, $3), updated_at = $2 WHERE id = $1 RETURNING body, suspended_at, suspension_reason",

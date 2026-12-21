@@ -98,6 +98,9 @@ export type DenialReason = (typeof DENIAL_REASONS)[number];
 export const ACTIVITY_RESULTS = ["allowed", "denied", "error"] as const;
 export type ActivityResult = (typeof ACTIVITY_RESULTS)[number];
 
+export const LINEAGE_FORMATS = ["prov", "mermaid"] as const;
+export type LineageFormat = (typeof LINEAGE_FORMATS)[number];
+
 export const EVENT_TYPES = [
   "operation.accepted",
   "dispatch.denied",

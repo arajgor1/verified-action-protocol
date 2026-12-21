@@ -9,6 +9,8 @@ import type {
   Grant,
   GrantCreateRequest,
   InfoResponse,
+  LineageFormat,
+  LineageResponse,
   Observation,
   ObservationRequest,
   Operation,
@@ -118,6 +120,11 @@ export class VapClient {
   }
   async taskOutcome(id: string): Promise<TaskOutcome> {
     return (await this.call<TaskOutcome>("GET", `/v1/tasks/${encodeURIComponent(id)}/outcome`)).data;
+  }
+  async taskLineage(id: string, format: LineageFormat = "prov", opts: { signed?: boolean } = {}): Promise<LineageResponse> {
+    const q = new URLSearchParams({ format });
+    if (opts.signed) q.set("signed", "true");
+    return (await this.call<LineageResponse>("GET", `/v1/tasks/${encodeURIComponent(id)}/lineage?${q}`)).data;
   }
   async observe(req: Body<ObservationRequest>): Promise<Observation> {
     return (await this.call<Observation>("POST", "/v1/observations", this.envelope(req))).data;
