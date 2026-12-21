@@ -15,7 +15,7 @@ function fixedTaskInput(): TaskLineageInput {
     protocol_version: PROTOCOL_VERSION,
     id: "grt_fixed0001",
     principal: "agent-alpha",
-    issued_by: "op-admin",
+    issuer: "op-admin",
     allowed_actions: ["issues.*"],
     allowed_targets: ["issue://tracker/*"],
     risk_ceiling: 2,

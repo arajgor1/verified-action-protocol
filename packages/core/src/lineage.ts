@@ -35,7 +35,7 @@ export interface LineageOperationBundle {
 
 export interface TaskLineageInput {
   deploymentId: string;
-  digestKey: string;
+  digestKey: string | Buffer;
   generatedAt: string;
   grant: Grant;
   task: Task;
@@ -198,13 +198,13 @@ export function buildProvDocument(input: TaskLineageInput): ProvDocument {
   };
 
   // --- Stage 1: Authority (Agents & Grant) ---
-  const operatorId = qn("person", input.grant.issued_by);
+  const operatorId = qn("person", input.grant.issuer);
   agent[operatorId] = {
     "prov:type": "prov:Person",
-    "prov:label": `Operator ${input.grant.issued_by}`,
+    "prov:label": `Operator ${input.grant.issuer}`,
     "vap:stage": "authority",
     "vap:role": "operator",
-    "vap:principal": input.grant.issued_by,
+    "vap:principal": input.grant.issuer,
   };
 
   const agentPrincipalId = qn("agent", input.task.owner);
@@ -232,7 +232,7 @@ export function buildProvDocument(input: TaskLineageInput): ProvDocument {
     "vap:stage": "authority",
     "vap:grant_id": input.grant.id,
     "vap:principal": input.grant.principal,
-    "vap:issued_by": input.grant.issued_by,
+    "vap:issued_by": input.grant.issuer,
     "vap:risk_ceiling": input.grant.risk_ceiling,
     "vap:allowed_actions": input.grant.allowed_actions,
     "vap:allowed_targets": input.grant.allowed_targets,
@@ -747,13 +747,13 @@ export function buildMermaidDiagram(input: TaskLineageInput): string {
   const lines: string[] = ["flowchart TB"];
   const edges: string[] = [];
 
-  const opNodeId = mmdId("op", input.grant.issued_by);
+  const opNodeId = mmdId("op", input.grant.issuer);
   const grNodeId = mmdId("grant", input.grant.id);
   const agNodeId = mmdId("agent", input.task.owner);
 
   // Stage 1: Authority
   lines.push('  subgraph authority["1. Authority"]');
-  lines.push(`    ${opNodeId}["Operator: ${mmdLabel(input.grant.issued_by, 48)}"]`);
+  lines.push(`    ${opNodeId}["Operator: ${mmdLabel(input.grant.issuer, 48)}"]`);
   const capText = input.grant.limits.max_cost ? ` cap ${input.grant.limits.max_cost.amount} ${input.grant.limits.max_cost.unit}` : "";
   lines.push(`    ${grNodeId}["Grant ${mmdLabel(input.grant.id, 32)} tier <= ${input.grant.risk_ceiling}${mmdLabel(capText, 32)}"]`);
   lines.push(`    ${agNodeId}["Agent: ${mmdLabel(input.task.owner, 48)}"]`);

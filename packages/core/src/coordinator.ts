@@ -719,8 +719,8 @@ export class Coordinator {
           limit: 1000,
         });
         return {
-          deploymentId: this.opts.deploymentId,
-          digestKey: this.opts.digestKey,
+          deploymentId: this.deploymentId,
+          digestKey: this.key,
           generatedAt,
           grant,
           task,
