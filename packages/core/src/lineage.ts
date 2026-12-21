@@ -248,9 +248,85 @@ export function buildProvDocument(input: TaskLineageInput): ProvDocument {
     grantAttrs["vap:max_cost_unit"] = input.grant.limits.max_cost.unit;
     grantAttrs["vap:max_cost_amount"] = input.grant.limits.max_cost.amount;
   }
+  if (input.grant.source?.kind === "credential") {
+    grantAttrs["vap:source_kind"] = "credential";
+    grantAttrs["vap:chain_digest"] = input.grant.source.chain_digest;
+    grantAttrs["vap:credential_issuers"] = input.grant.source.issuers;
+    grantAttrs["vap:credential_jtis"] = input.grant.source.jtis;
+  } else {
+    grantAttrs["vap:source_kind"] = "local";
+  }
   entity[grantEntityId] = grantAttrs;
-  addAttrib(grantEntityId, operatorId);
-  addBehalf(agentPrincipalId, operatorId, { "vap:grant_id": input.grant.id });
+
+  if (input.grant.source?.kind === "credential" && input.grant.source.links.length > 0) {
+    let prevCredEid: string | null = null;
+    for (let idx = 0; idx < input.grant.source.links.length; idx++) {
+      const link = input.grant.source.links[idx];
+      const issuerAgId = qn("issuer", link.iss);
+      if (!agent[issuerAgId]) {
+        agent[issuerAgId] = {
+          "prov:type": "prov:Organization",
+          "prov:label": `Issuer ${link.iss}`,
+          "vap:stage": "authority",
+          "vap:role": "credential_issuer",
+          "vap:issuer": link.iss,
+        };
+      }
+      const authAgId =
+        idx === 0 && link.authorized_by === input.grant.issuer
+          ? operatorId
+          : idx === 0
+            ? qn("person", link.authorized_by)
+            : link.authorized_by === input.task.owner
+              ? agentPrincipalId
+              : qn("agent", link.authorized_by);
+      if (!agent[authAgId]) {
+        agent[authAgId] = {
+          "prov:type": idx === 0 ? "prov:Person" : "prov:SoftwareAgent",
+          "prov:label": `${idx === 0 ? "Authorizer" : "Delegator"} ${link.authorized_by}`,
+          "vap:stage": "authority",
+          "vap:role": idx === 0 ? "operator" : "delegator",
+          "vap:principal": link.authorized_by,
+        };
+      }
+      const subAgId = link.sub === input.task.owner ? agentPrincipalId : qn("agent", link.sub);
+      if (!agent[subAgId]) {
+        agent[subAgId] = {
+          "prov:type": "prov:SoftwareAgent",
+          "prov:label": `Agent ${link.sub}`,
+          "vap:stage": "authority",
+          "vap:role": "agent",
+          "vap:principal": link.sub,
+        };
+      }
+      const credEid = qn("cred", `${link.jti}_${idx}`);
+      entity[credEid] = {
+        "prov:type": "vap:GrantCredential",
+        "prov:label": `Credential ${link.jti} (hop ${idx + 1})`,
+        "vap:stage": "authority",
+        "vap:link_index": idx,
+        "vap:jti": link.jti,
+        "vap:issuer": link.iss,
+        "vap:subject": link.sub,
+        "vap:audience": link.aud,
+        "vap:authorized_by": link.authorized_by,
+        "vap:digest": link.digest,
+        "vap:max_delegation_depth": link.max_delegation_depth,
+        "vap:expires_at": new Date(link.exp * 1000).toISOString(),
+      };
+      addAttrib(credEid, issuerAgId);
+      addBehalf(subAgId, authAgId, { "vap:jti": link.jti, "vap:issuer": link.iss, "vap:link_index": idx });
+      if (prevCredEid) addDerived(credEid, prevCredEid, { "vap:relation": "delegation" });
+      prevCredEid = credEid;
+    }
+    if (prevCredEid) {
+      addDerived(grantEntityId, prevCredEid, { "vap:chain_digest": input.grant.source.chain_digest });
+    }
+    addAttrib(grantEntityId, deploymentAgentId);
+  } else {
+    addAttrib(grantEntityId, operatorId);
+    addBehalf(agentPrincipalId, operatorId, { "vap:grant_id": input.grant.id });
+  }
 
   // --- Stage 2: Intent (Task & Contract Revisions) ---
   const revisions = input.revisions.length > 0 ? [...input.revisions].sort((a, b) => a.contract_revision - b.contract_revision) : [input.task];
@@ -753,13 +829,46 @@ export function buildMermaidDiagram(input: TaskLineageInput): string {
 
   // Stage 1: Authority
   lines.push('  subgraph authority["1. Authority"]');
-  lines.push(`    ${opNodeId}["Operator: ${mmdLabel(input.grant.issuer, 48)}"]`);
   const capText = input.grant.limits.max_cost ? ` cap ${input.grant.limits.max_cost.amount} ${input.grant.limits.max_cost.unit}` : "";
-  lines.push(`    ${grNodeId}["Grant ${mmdLabel(input.grant.id, 32)} tier <= ${input.grant.risk_ceiling}${mmdLabel(capText, 32)}"]`);
-  lines.push(`    ${agNodeId}["Agent: ${mmdLabel(input.task.owner, 48)}"]`);
-  lines.push("  end");
-  edges.push(`  ${opNodeId} --> ${grNodeId}`);
-  edges.push(`  ${grNodeId} -->|authorizes| ${agNodeId}`);
+  if (input.grant.source?.kind === "credential" && input.grant.source.links.length > 0) {
+    const seenAuthNodes = new Set<string>();
+    let prevCredMmd: string | null = null;
+    input.grant.source.links.forEach((link, idx) => {
+      const authNodeId = idx === 0 ? opNodeId : mmdId("delegator", link.authorized_by);
+      if (!seenAuthNodes.has(authNodeId)) {
+        seenAuthNodes.add(authNodeId);
+        lines.push(`    ${authNodeId}["${idx === 0 ? "Operator" : "Delegator"}: ${mmdLabel(link.authorized_by, 48)}"]`);
+      }
+      const credNodeId = mmdId("cred", `${link.jti}_${idx}`);
+      lines.push(`    ${credNodeId}["Credential hop ${idx + 1}: ${mmdLabel(link.jti, 28)} (${mmdLabel(link.iss, 36)})"]`);
+      if (prevCredMmd) {
+        edges.push(`  ${prevCredMmd} -->|delegates via ${mmdLabel(link.authorized_by, 24)}| ${credNodeId}`);
+      } else {
+        edges.push(`  ${authNodeId} -->|issues| ${credNodeId}`);
+      }
+      if (idx < input.grant.source!.links.length - 1) {
+        const subNodeId = mmdId("delegator", link.sub);
+        if (!seenAuthNodes.has(subNodeId)) {
+          seenAuthNodes.add(subNodeId);
+          lines.push(`    ${subNodeId}["Delegator: ${mmdLabel(link.sub, 48)}"]`);
+        }
+        edges.push(`  ${credNodeId} -->|authorizes| ${subNodeId}`);
+      }
+      prevCredMmd = credNodeId;
+    });
+    lines.push(`    ${grNodeId}["Grant ${mmdLabel(input.grant.id, 32)} tier <= ${input.grant.risk_ceiling}${mmdLabel(capText, 32)}"]`);
+    lines.push(`    ${agNodeId}["Agent: ${mmdLabel(input.task.owner, 48)}"]`);
+    lines.push("  end");
+    if (prevCredMmd) edges.push(`  ${prevCredMmd} -->|accepted as| ${grNodeId}`);
+    edges.push(`  ${grNodeId} -->|authorizes| ${agNodeId}`);
+  } else {
+    lines.push(`    ${opNodeId}["Operator: ${mmdLabel(input.grant.issuer, 48)}"]`);
+    lines.push(`    ${grNodeId}["Grant ${mmdLabel(input.grant.id, 32)} tier <= ${input.grant.risk_ceiling}${mmdLabel(capText, 32)}"]`);
+    lines.push(`    ${agNodeId}["Agent: ${mmdLabel(input.task.owner, 48)}"]`);
+    lines.push("  end");
+    edges.push(`  ${opNodeId} --> ${grNodeId}`);
+    edges.push(`  ${grNodeId} -->|authorizes| ${agNodeId}`);
+  }
 
   // Stage 2: Intent
   const revisions = input.revisions.length > 0 ? [...input.revisions].sort((a, b) => a.contract_revision - b.contract_revision) : [input.task];

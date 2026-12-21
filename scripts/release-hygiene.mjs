@@ -30,7 +30,13 @@ const PATTERNS = {
 };
 
 const DENIED_NAMES = [/\.pem$/i, /\.p12$/i, /\.pfx$/i, /\.key$/i, /-key\.json$/i, /credentials?/i, /(^|\/)\.env(\..+)?$/, /(^|\/)id_(rsa|ed25519)/, /\.npmrc$/, /service[-_]account.*\.json$/i];
-const ALLOWED_DENIED = [/(^|\/)\.env\.example$/];
+const ALLOWED_DENIED = [
+  /(^|\/)\.env\.example$/,
+  /^packages\/credentials\/(package\.json|tsconfig\.json|README\.md|src\/[A-Za-z0-9_./-]+\.ts|dist\/[A-Za-z0-9_./-]+)$/,
+  /^(?:packages\/protocol|package)\/schemas\/grant_credential\.schema\.json$/,
+  /^(?:packages\/protocol|package)\/examples\/(grant_credential|messages_credential_[a-z_]+)\.[A-Za-z0-9_.-]+\.json$/,
+  /^tests\/(unit|conformance|faults|security)\/[A-Za-z0-9_.-]*credential[A-Za-z0-9_.-]*\.test\.ts$/,
+];
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "release-out", "reports", "benchmark-results", ".ms-playwright"]);
 
 function globToRegex(glob) {

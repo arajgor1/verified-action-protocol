@@ -12,6 +12,9 @@ import {
 import type {
   ActivityResult,
   ApprovalCreateRequest,
+  CredentialAcceptRequest,
+  CredentialDelegateRequest,
+  CredentialMintRequest,
   GrantCreateRequest,
   HumanEvidenceRequest,
   InfoResponse,
@@ -143,6 +146,27 @@ export function createApiServer(deps: ApiDeps): http.Server {
     },
     {
       method: "GET",
+      pattern: /^\/\.well-known\/vap\/jwks\.json$/,
+      auth: false,
+      handler: async () => ({
+        status: 200,
+        body: c.jwks(),
+        headers: { "cache-control": "public, max-age=300" },
+      }),
+    },
+    {
+      method: "GET",
+      pattern: /^\/\.well-known\/vap\/status$/,
+      auth: false,
+      handler: async () => ({
+        status: 200,
+        body: await c.signedStatusList(),
+        raw: true,
+        headers: { "content-type": "application/vap-status+jwt", "cache-control": "public, max-age=30" },
+      }),
+    },
+    {
+      method: "GET",
       pattern: /^\/v1\/info$/,
       auth: true,
       handler: async () => {
@@ -159,6 +183,9 @@ export function createApiServer(deps: ApiDeps): http.Server {
             default_plan_ttl_seconds: c.opts.defaultPlanTtlSeconds,
             request_key_retention_seconds: deps.limits.requestKeyRetentionSeconds,
           },
+          issuer: c.issuerUrl,
+          jwks_uri: c.jwksUri,
+          status_uri: c.statusUri,
         };
         return { status: 200, body: info, schema: "messages#info" };
       },
@@ -183,10 +210,7 @@ export function createApiServer(deps: ApiDeps): http.Server {
           throw new VapError("INVALID_ARGUMENT", "format must be prov or mermaid");
         }
         const signed = ctx.url.searchParams.get("signed") === "true";
-        if (signed) {
-          throw new VapError("CAPABILITY_UNAVAILABLE", "lineage signing requires a configured deployment signing key");
-        }
-        return { status: 200, body: await c.taskLineage(P(ctx), id, formatRaw), schema: "messages#lineage_response" };
+        return { status: 200, body: await c.taskLineage(P(ctx), id, formatRaw, { signed }), schema: "messages#lineage_response" };
       },
     },
     // discovery and observation
@@ -232,7 +256,17 @@ export function createApiServer(deps: ApiDeps): http.Server {
       },
     },
     { method: "GET", pattern: new RegExp(`^/v1/operations/${ID}$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.getOperation(P(ctx), id), schema: "operation" }) },
-    { method: "GET", pattern: new RegExp(`^/v1/operations/${ID}/receipt$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.receipt(P(ctx), id), schema: "messages#receipt" }) },
+    {
+      method: "GET",
+      pattern: new RegExp(`^/v1/operations/${ID}/receipt$`),
+      auth: true,
+      handler: async (ctx, [id]) => {
+        if (ctx.url.searchParams.get("signed") === "true") {
+          return { status: 200, body: await c.signedReceipt(P(ctx), id), schema: "signed_receipt" };
+        }
+        return { status: 200, body: await c.receipt(P(ctx), id), schema: "messages#receipt" };
+      },
+    },
     { method: "GET", pattern: new RegExp(`^/v1/operations/${ID}/evidence$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: envelope({ evidence: await c.listEvidence(P(ctx), id) }) }) },
     {
       method: "GET",
@@ -289,9 +323,40 @@ export function createApiServer(deps: ApiDeps): http.Server {
     { method: "GET", pattern: /^\/v1\/approvals\/pending$/, auth: true, handler: async (ctx) => ({ status: 200, body: envelope({ plans: await c.listPendingApprovals(P(ctx)) }) }) },
     { method: "GET", pattern: /^\/v1\/grants$/, auth: true, handler: async (ctx) => ({ status: 200, body: envelope({ grants: await c.listGrants(P(ctx)) }) }) },
     { method: "GET", pattern: new RegExp(`^/v1/grants/${ID}$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.getGrant(P(ctx), id), schema: "grant" }) },
+    // verifiable grant credentials (ADR 0009)
+    {
+      method: "POST",
+      pattern: /^\/v1\/credentials\/accept$/,
+      auth: true,
+      handler: async (ctx) => ({
+        status: 201,
+        body: await c.acceptCredential(P(ctx), await body<CredentialAcceptRequest>(ctx, "messages#credential_accept_request")),
+        schema: "messages#credential_accept_response",
+      }),
+    },
+    {
+      method: "POST",
+      pattern: /^\/v1\/credentials\/delegate$/,
+      auth: true,
+      handler: async (ctx) => ({
+        status: 201,
+        body: await c.delegateCredential(P(ctx), await body<CredentialDelegateRequest>(ctx, "messages#credential_delegate_request")),
+        schema: "messages#credential_delegate_response",
+      }),
+    },
     // operator-only surface (never exposed as agent tools)
     { method: "POST", pattern: /^\/v1\/operator\/grants$/, auth: true, handler: async (ctx) => ({ status: 201, body: await c.createGrant(P(ctx), await body<GrantCreateRequest>(ctx, "messages#grant_create_request")), schema: "grant" }) },
     { method: "POST", pattern: new RegExp(`^/v1/operator/grants/${ID}/revoke$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.revokeGrant(P(ctx), id), schema: "grant" }) },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/v1/operator/grants/${ID}/credentials$`),
+      auth: true,
+      handler: async (ctx, [id]) => ({
+        status: 201,
+        body: await c.mintCredential(P(ctx), id, await body<CredentialMintRequest>(ctx, "messages#credential_mint_request")),
+        schema: "messages#credential_mint_response",
+      }),
+    },
     {
       method: "POST",
       pattern: /^\/v1\/operator\/approvals$/,

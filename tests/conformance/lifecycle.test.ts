@@ -203,7 +203,9 @@ describe("PR05/PR06/PR08 durable state, verification and inspection", () => {
   test("API payloads validate against the published schemas", async () => {
     const info = await h.agent.info();
     assert.deepEqual(schemaValidator().check("messages#info", info), []);
-    assert.equal(info.protocol_version, "0.1");
+    assert.equal(info.protocol_version, "0.2");
+    assert.ok(info.supported_protocol_versions.includes("0.1"));
+    assert.ok(info.supported_protocol_versions.includes("0.2"));
   });
 });
 

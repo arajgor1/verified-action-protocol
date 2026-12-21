@@ -6,6 +6,7 @@ import { fromMicros, microsToDecimalString, parseDecimalToMicros, toMicros } fro
 import type {
   ActivityFilter,
   AttemptRow,
+  IssuedCredentialRow,
   Journal,
   JournalTx,
   OperationFilter,
@@ -112,6 +113,25 @@ function rowToEvent(r: Row): OperationEvent {
   };
 }
 
+function rowToIssuedCredential(r: Row): IssuedCredentialRow {
+  return {
+    jti: r.jti as string,
+    grant_id: (r.grant_id as string | null) ?? null,
+    issuer: r.issuer as string,
+    subject: r.subject as string,
+    audience: r.audience as string,
+    authorized_by: r.authorized_by as string,
+    parent_jti: (r.parent_jti as string | null) ?? null,
+    parent_issuer: (r.parent_issuer as string | null) ?? null,
+    parent_digest: (r.parent_digest as string | null) ?? null,
+    chain_digest: r.chain_digest as string,
+    max_delegation_depth: Number(r.max_delegation_depth),
+    expires_at: iso(r.expires_at),
+    revoked_at: isoOrNull(r.revoked_at),
+    created_at: iso(r.created_at),
+  };
+}
+
 const ms = (n: number) => Math.max(0, Math.floor(n)) / 1000;
 
 class PgTx implements JournalTx {
@@ -174,7 +194,66 @@ class PgTx implements JournalTx {
       next.revoked_at,
       JSON.stringify(next),
     ]);
+    await this.c.query(
+      "UPDATE issued_credentials SET revoked_at = COALESCE(revoked_at, $2) WHERE grant_id = $1",
+      [id, next.revoked_at],
+    );
     return next;
+  }
+
+  // issued credentials (metadata only; never raw JWS)
+  async insertIssuedCredential(row: IssuedCredentialRow): Promise<void> {
+    await this.c.query(
+      `INSERT INTO issued_credentials (
+         jti, grant_id, issuer, subject, audience, authorized_by,
+         parent_jti, parent_issuer, parent_digest, chain_digest,
+         max_delegation_depth, expires_at, revoked_at, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      [
+        row.jti,
+        row.grant_id,
+        row.issuer,
+        row.subject,
+        row.audience,
+        row.authorized_by,
+        row.parent_jti,
+        row.parent_issuer,
+        row.parent_digest,
+        row.chain_digest,
+        row.max_delegation_depth,
+        row.expires_at,
+        row.revoked_at,
+        row.created_at,
+      ],
+    );
+  }
+
+  async getIssuedCredential(jti: string): Promise<IssuedCredentialRow | null> {
+    const r = await this.one<Record<string, unknown>>("SELECT * FROM issued_credentials WHERE jti = $1", [jti]);
+    return r ? rowToIssuedCredential(r) : null;
+  }
+
+  async listIssuedCredentials(grantId?: string): Promise<IssuedCredentialRow[]> {
+    const rows = grantId
+      ? await this.many<Record<string, unknown>>("SELECT * FROM issued_credentials WHERE grant_id = $1 ORDER BY created_at DESC LIMIT 200", [grantId])
+      : await this.many<Record<string, unknown>>("SELECT * FROM issued_credentials ORDER BY created_at DESC LIMIT 200");
+    return rows.map(rowToIssuedCredential);
+  }
+
+  async revokeIssuedCredential(jti: string, at: string): Promise<boolean> {
+    const r = await this.c.query(
+      "UPDATE issued_credentials SET revoked_at = COALESCE(revoked_at, $2) WHERE jti = $1",
+      [jti, at],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async listActiveRevokedCredentials(nowIso: string): Promise<{ jti: string; expires_at: string }[]> {
+    const rows = await this.many<{ jti: string; expires_at: Date | string }>(
+      "SELECT jti, expires_at FROM issued_credentials WHERE revoked_at IS NOT NULL AND expires_at > $1 ORDER BY expires_at ASC LIMIT 10000",
+      [nowIso],
+    );
+    return rows.map((r) => ({ jti: r.jti, expires_at: iso(r.expires_at) }));
   }
 
   // tasks

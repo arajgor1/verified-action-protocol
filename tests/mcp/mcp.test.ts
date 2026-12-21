@@ -44,7 +44,8 @@ test("the bridge lists ordinary VAP tools and no operator tools", async () => {
   }
   assert.ok(!names.some((n) => /grant|approv|principal|resolve|sweep/.test(n)), "operator surface is not exposed");
   const info = await call("vap_info");
-  assert.equal(info.structuredContent?.protocol_version, "0.1");
+  assert.equal(info.structuredContent?.protocol_version, "0.2");
+  assert.ok(Array.isArray(info.structuredContent?.supported_protocol_versions) && info.structuredContent.supported_protocol_versions.includes("0.1"));
   assert.equal(info.structuredContent?.mcp.sdk_latest_protocol, LATEST_PROTOCOL_VERSION);
   recordScenario(`mcp-sdk-1.32.1-protocol-${LATEST_PROTOCOL_VERSION}`, true);
 });

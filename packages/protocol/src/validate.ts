@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import { SUPPORTED_PROTOCOL_VERSIONS } from "./enums.js";
 import { VapError } from "./errors.js";
 
 // ajv and ajv-formats are CommonJS; load them through require so that the constructor
@@ -29,6 +30,9 @@ export type SchemaName =
   | "approval"
   | "event"
   | "activity"
+  | "grant_credential"
+  | "status_list"
+  | "signed_receipt"
   | `messages#${string}`;
 
 export function loadSchemas(): Record<string, Record<string, unknown>> {
@@ -117,14 +121,16 @@ export class SchemaValidator {
   }
 }
 
-/** Rejects unsupported major protocol versions with a useful compatibility error. */
+/** Rejects unsupported major or minor protocol versions with a useful compatibility error. */
 export function assertProtocolVersion(body: unknown): void {
   if (body === null || typeof body !== "object") return;
   const v = (body as { protocol_version?: unknown }).protocol_version;
   if (v === undefined) return; // reported by schema validation
-  if (typeof v !== "string" || v.split(".")[0] !== "0" || v !== "0.1") {
-    throw new VapError("UNSUPPORTED_PROTOCOL_VERSION", `protocol_version ${JSON.stringify(v)} is not supported; this runtime speaks 0.1`, {
-      details: { supported: ["0.1"] },
-    });
+  if (typeof v !== "string" || !(SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(v)) {
+    throw new VapError(
+      "UNSUPPORTED_PROTOCOL_VERSION",
+      `protocol_version ${JSON.stringify(v)} is not supported; this runtime speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+      { details: { supported: [...SUPPORTED_PROTOCOL_VERSIONS] } },
+    );
   }
 }

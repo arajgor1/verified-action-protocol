@@ -1,8 +1,9 @@
 // Enumerations mirrored from schemas/common.schema.json. tests/unit/schema-drift.test.ts
 // fails if these arrays and the schema enums diverge.
 
-export const PROTOCOL_VERSION = "0.1" as const;
-export const SUPPORTED_PROTOCOL_VERSIONS = ["0.1"] as const;
+export const PROTOCOL_VERSION = "0.2" as const;
+export const SUPPORTED_PROTOCOL_VERSIONS = ["0.1", "0.2"] as const;
+export type ProtocolVersion = (typeof SUPPORTED_PROTOCOL_VERSIONS)[number];
 export const API_VERSION = "v1" as const;
 
 export const EXECUTION_STATUSES = ["queued", "running", "completed", "failed", "partial", "unknown", "cancelled"] as const;
@@ -67,6 +68,10 @@ export const ERROR_CODES = [
   "OUTCOME_UNKNOWN",
   "CONFLICT",
   "UNSUPPORTED_PROTOCOL_VERSION",
+  "CREDENTIAL_INVALID",
+  "ISSUER_UNTRUSTED",
+  "CREDENTIAL_REVOKED",
+  "CREDENTIAL_STATUS_UNAVAILABLE",
   "UNAVAILABLE",
   "INTERNAL",
 ] as const;

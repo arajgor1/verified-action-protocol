@@ -11,6 +11,7 @@
   "files": ["dist"],
   "dependencies": {
     "@verified-action-protocol/core": "0.1.0-rc.1",
+    "@verified-action-protocol/credentials": "0.1.0-rc.1",
     "@verified-action-protocol/protocol": "0.1.0-rc.1"
   }
 }

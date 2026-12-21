@@ -26,6 +26,7 @@ export type StoredPlan = Omit<Plan, "protocol_version" | "status" | "status_reas
   frozen: Record<string, unknown> | null;
   affected_resources: string[];
   item_count: number | null;
+  grant_chain_digest?: string | null;
 };
 
 /** Operation as persisted. outcome and unresolved are derived on read. */
@@ -104,6 +105,23 @@ export interface TombstoneRow {
   expired_at: string;
 }
 
+export interface IssuedCredentialRow {
+  jti: string;
+  grant_id: string | null;
+  issuer: string;
+  subject: string;
+  audience: string;
+  authorized_by: string;
+  parent_jti: string | null;
+  parent_issuer: string | null;
+  parent_digest: string | null;
+  chain_digest: string;
+  max_delegation_depth: number;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+}
+
 /**
  * Transactional view of the journal. Every method runs inside the caller's database
  * transaction. The coordinator never holds a transaction open across an external call.
@@ -119,6 +137,13 @@ export interface JournalTx {
   getGrant(id: string, lock?: "share" | "update"): Promise<Grant | null>;
   listGrants(principal: string | null): Promise<Grant[]>;
   revokeGrant(id: string, at: string): Promise<Grant | null>;
+
+  // issued credentials (ADR 0009; metadata only, never raw JWS)
+  insertIssuedCredential(row: IssuedCredentialRow): Promise<void>;
+  getIssuedCredential(jti: string): Promise<IssuedCredentialRow | null>;
+  listIssuedCredentials(grantId?: string): Promise<IssuedCredentialRow[]>;
+  revokeIssuedCredential(jti: string, at: string): Promise<boolean>;
+  listActiveRevokedCredentials(nowIso: string): Promise<{ jti: string; expires_at: string }[]>;
 
   // tasks
   insertTask(task: Task): Promise<void>;

@@ -3,9 +3,11 @@ import { hostname } from "node:os";
 import { buildRegistry, loadAdaptersConfig } from "@verified-action-protocol/adapters";
 import { Coordinator, createLogger, GcsArtifactStore, InlineExecutor, metadataAccessToken, registerSensitiveValue } from "@verified-action-protocol/core";
 import type { ArtifactStore, CloudExecutor, Logger } from "@verified-action-protocol/core";
+import { generateEphemeralSigningKey, loadRetiredPublicKey, loadSigningKey } from "@verified-action-protocol/credentials";
 import { assertSchemaCurrent, migrate, PgArtifactStore, PgJournal } from "@verified-action-protocol/store-postgres";
 import { CloudRunJobExecutor } from "./cloudrun.js";
 import type { RuntimeConfig } from "./config.js";
+import { HttpCredentialResolver } from "./credentials-resolver.js";
 
 export interface Runtime {
   coordinator: Coordinator;
@@ -29,7 +31,8 @@ export async function createRuntime(cfg: RuntimeConfig, opts: { dispatchMode?: R
   // the initial environment remains readable to same-uid processes; see docs/limitations.md.)
   registerSensitiveValue(cfg.databaseUrl);
   registerSensitiveValue(cfg.digestKey);
-  for (const k of ["VAP_DATABASE_URL", "VAP_DIGEST_KEY", "VAP_MIGRATION_DATABASE_URL"]) delete process.env[k];
+  if (cfg.signingKeyPem) registerSensitiveValue(cfg.signingKeyPem);
+  for (const k of ["VAP_DATABASE_URL", "VAP_DIGEST_KEY", "VAP_MIGRATION_DATABASE_URL", "VAP_SIGNING_KEY"]) delete process.env[k];
   const log = opts.log ?? createLogger({ base: { service: "vap", env: cfg.env } });
   const journal = new PgJournal({ connectionString: cfg.databaseUrl });
   if (process.env.VAP_AUTO_MIGRATE === "1") {
@@ -53,6 +56,15 @@ export async function createRuntime(cfg: RuntimeConfig, opts: { dispatchMode?: R
   } else if (mode === "cloud-run-job") {
     executor = new CloudRunJobExecutor(cfg.workerJob!);
   }
+  const signingKey = cfg.signingKeyPem
+    ? loadSigningKey(cfg.signingKeyPem)
+    : cfg.env === "production"
+      ? null
+      : generateEphemeralSigningKey();
+  const retiredPublicKeys = cfg.retiredSigningKeys.map(loadRetiredPublicKey);
+  const issuerUrl = cfg.issuerUrl ?? (cfg.env === "production" ? null : `http://${cfg.host}:${cfg.port}`);
+  const credResolver = new HttpCredentialResolver({ isolatedTestMode: cfg.isolatedTestMode });
+
   coordinator = new Coordinator(journal, registry, {
     digestKey: cfg.digestKey,
     deploymentId: cfg.deploymentId,
@@ -64,6 +76,13 @@ export async function createRuntime(cfg: RuntimeConfig, opts: { dispatchMode?: R
     repeatedDenialsThreshold: cfg.repeatedDenialsThreshold,
     repeatedDenialsWindowMs: cfg.repeatedDenialsWindowSeconds * 1000,
     onRepeatedDenials: cfg.onRepeatedDenials,
+    credentials: {
+      issuerUrl,
+      signingKey,
+      retiredPublicKeys,
+      trustedIssuers: cfg.trustedIssuers,
+      resolver: credResolver,
+    },
   });
   // Bootstrap subjects get roles only when they have none yet, so a later revocation by an
   // operator is not undone by a restart. A subject in both lists gets the union.

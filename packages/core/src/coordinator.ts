@@ -1,4 +1,28 @@
 import {
+  buildJwks,
+  checkScopeNarrows,
+  computeChainDigest,
+  computeChainDigestFromTokens,
+  DEFAULT_CLOCK_TOLERANCE_SECONDS,
+  DEFAULT_CREDENTIAL_TTL_SECONDS,
+  DEFAULT_STATUS_TTL_SECONDS,
+  defaultJwksUrl,
+  defaultStatusUrl,
+  jwsDigest,
+  MAX_CREDENTIAL_TTL_SECONDS,
+  mintGrantCredential,
+  normalizeIssuerUrl,
+  signLineage,
+  signReceipt,
+  signStatusList,
+  verifyCredentialChain,
+  verifyStatusList,
+  type JwksDocument,
+  type PublicJwk,
+  type SigningKey,
+  type TrustedIssuerConfig,
+} from "@verified-action-protocol/credentials";
+import {
   canonicalize,
   DENIAL_REASONS,
   keyedDigest,
@@ -16,12 +40,20 @@ import type {
   ApprovalCreateRequest,
   Check,
   CostLimit,
+  CredentialAcceptRequest,
+  CredentialAcceptResponse,
+  CredentialDelegateRequest,
+  CredentialDelegateResponse,
+  CredentialMintRequest,
+  CredentialMintResponse,
+  CredentialScope,
   DenialReason,
   Effect,
   ErrorCode,
   Evidence,
   Grant,
   GrantCreateRequest,
+  GrantCredentialClaims,
   HumanEvidenceRequest,
   LineageFormat,
   LineageResponse,
@@ -36,6 +68,7 @@ import type {
   Receipt,
   RecoverRequest,
   ReconcileResolution,
+  SignedReceipt,
   Task,
   TaskCreateRequest,
   TaskOutcome,
@@ -60,6 +93,21 @@ import { expandTemplate } from "./template.js";
 import { buildReceipt, evaluatePlan, evaluateTaskOutcome, latestAggregateEvidence, operationView, planView } from "./views.js";
 import type { PlanEvaluation } from "./views.js";
 
+export interface CredentialRemoteResolver {
+  fetchJwks(issuer: string, jwksUrl: string, kid: string): Promise<JwksDocument>;
+  fetchStatusList(issuer: string, statusUrl: string): Promise<string>;
+}
+
+export interface CoordinatorCredentialsConfig {
+  issuerUrl: string | null;
+  signingKey: SigningKey | null;
+  retiredPublicKeys?: PublicJwk[];
+  trustedIssuers?: TrustedIssuerConfig[];
+  resolver?: CredentialRemoteResolver;
+  statusTtlSeconds?: number;
+  clockToleranceSeconds?: number;
+}
+
 export interface CoordinatorOptions {
   /** Deployment secret for keyed digests (plan digests, request-key digests). */
   digestKey: string | Uint8Array;
@@ -69,6 +117,7 @@ export interface CoordinatorOptions {
   log?: Logger;
   executor?: CloudExecutor | null;
   artifacts?: ArtifactStore | null;
+  credentials?: CoordinatorCredentialsConfig | null;
   claimLeaseMs?: number;
   defaultPlanTtlSeconds?: number;
   requestKeyRetentionMs?: number;
@@ -149,8 +198,9 @@ export class Coordinator {
   private readonly clock: () => number;
   private readonly executor: CloudExecutor | null;
   private readonly artifacts: ArtifactStore | null;
+  private readonly credCfg: CoordinatorCredentialsConfig | null;
   private readonly syncVerifications = new Map<string, number>();
-  readonly opts: Required<Omit<CoordinatorOptions, "digestKey" | "deploymentId" | "clock" | "log" | "executor" | "artifacts">>;
+  readonly opts: Required<Omit<CoordinatorOptions, "digestKey" | "deploymentId" | "clock" | "log" | "executor" | "artifacts" | "credentials">>;
 
   constructor(journal: Journal, registry: AdapterRegistry, options: CoordinatorOptions) {
     if (typeof options.digestKey === "string" ? options.digestKey.length < 32 : options.digestKey.byteLength < 32) {
@@ -164,6 +214,7 @@ export class Coordinator {
     this.log = options.log ?? silentLogger;
     this.executor = options.executor ?? null;
     this.artifacts = options.artifacts ?? null;
+    this.credCfg = options.credentials ?? null;
     this.opts = {
       claimLeaseMs: options.claimLeaseMs ?? 30_000,
       defaultPlanTtlSeconds: options.defaultPlanTtlSeconds ?? 300,
@@ -320,12 +371,22 @@ export class Coordinator {
     } catch (e) {
       const err = e instanceof VapError ? e : null;
       const rawReason = act.denial_reason ?? err?.details?.denial_reason;
-      const explicitReason = typeof rawReason === "string" && (DENIAL_REASONS as readonly string[]).includes(rawReason) ? (rawReason as DenialReason) : null;
+      const inferredReason: DenialReason | null =
+        typeof rawReason === "string" && (DENIAL_REASONS as readonly string[]).includes(rawReason)
+          ? (rawReason as DenialReason)
+          : err?.code === "CREDENTIAL_REVOKED"
+            ? "credential_revoked"
+            : err?.code === "CREDENTIAL_INVALID" || err?.code === "ISSUER_UNTRUSTED"
+              ? "credential_invalid"
+              : null;
       const isDenied =
-        explicitReason !== null ||
+        inferredReason !== null ||
         err?.code === "FORBIDDEN" ||
         err?.code === "APPROVAL_REQUIRED" ||
-        err?.code === "LIMIT_EXCEEDED";
+        err?.code === "LIMIT_EXCEEDED" ||
+        err?.code === "CREDENTIAL_INVALID" ||
+        err?.code === "ISSUER_UNTRUSTED" ||
+        err?.code === "CREDENTIAL_REVOKED";
       await this.recordActivity({
         principal: principal.id,
         method,
@@ -338,7 +399,7 @@ export class Coordinator {
         arguments: act.arguments,
         result: isDenied ? "denied" : "error",
         error_code: err?.code ?? "INTERNAL",
-        denial_reason: explicitReason,
+        denial_reason: inferredReason,
         detail: err ? err.message : "internal error",
       });
       throw e;
@@ -380,6 +441,456 @@ export class Coordinator {
       allowedTargets,
       log: this.log.child({ operation_id: operationId, task_id: taskId }),
     };
+  }
+
+  // ---------------------------------------------------------------- verifiable permissions (ADR 0009)
+
+  get issuerUrl(): string | null {
+    return this.credCfg?.issuerUrl ? normalizeIssuerUrl(this.credCfg.issuerUrl) : null;
+  }
+
+  get jwksUri(): string | null {
+    return this.issuerUrl ? defaultJwksUrl(this.issuerUrl) : null;
+  }
+
+  get statusUri(): string | null {
+    return this.issuerUrl ? defaultStatusUrl(this.issuerUrl) : null;
+  }
+
+  jwks(): JwksDocument {
+    const keys: PublicJwk[] = [];
+    if (this.credCfg?.signingKey) keys.push(this.credCfg.signingKey.publicJwk);
+    if (this.credCfg?.retiredPublicKeys) keys.push(...this.credCfg.retiredPublicKeys);
+    return buildJwks(keys);
+  }
+
+  private requireSigning(): { signingKey: SigningKey; issuerUrl: string } {
+    if (!this.credCfg?.signingKey || !this.credCfg.issuerUrl) {
+      throw new VapError("CAPABILITY_UNAVAILABLE", "deployment signing key and VAP_ISSUER_URL are not configured");
+    }
+    return { signingKey: this.credCfg.signingKey, issuerUrl: normalizeIssuerUrl(this.credCfg.issuerUrl) };
+  }
+
+  private trustedIssuersMap(includeSelfForDelegate = false): Map<string, TrustedIssuerConfig> {
+    const map = new Map<string, TrustedIssuerConfig>();
+    for (const cfg of this.credCfg?.trustedIssuers ?? []) {
+      map.set(normalizeIssuerUrl(cfg.issuer), cfg);
+    }
+    if (includeSelfForDelegate && this.credCfg?.issuerUrl && this.credCfg.signingKey) {
+      const selfIss = normalizeIssuerUrl(this.credCfg.issuerUrl);
+      if (!map.has(selfIss)) {
+        map.set(selfIss, {
+          issuer: selfIss,
+          jwks_url: defaultJwksUrl(selfIss),
+          status_url: defaultStatusUrl(selfIss),
+          cap: {
+            max_risk_ceiling: 3,
+            allowed_actions: ["*"],
+            allowed_targets: ["issue://*", "cli://*", "workspace://*", "http://*", "https://*", "browser://*"],
+          },
+        });
+      }
+    }
+    return map;
+  }
+
+  private async resolveIssuerJwks(issuer: string, jwksUrl: string, kid: string): Promise<JwksDocument> {
+    const normIss = normalizeIssuerUrl(issuer);
+    if (this.issuerUrl && normIss === this.issuerUrl) {
+      return this.jwks();
+    }
+    if (!this.credCfg?.resolver) {
+      throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `no credential resolver configured to fetch JWKS for ${normIss}`);
+    }
+    return this.credCfg.resolver.fetchJwks(normIss, jwksUrl, kid);
+  }
+
+  private async resolveIssuerStatusList(issuer: string, statusUrl: string): Promise<string> {
+    const normIss = normalizeIssuerUrl(issuer);
+    if (this.issuerUrl && normIss === this.issuerUrl) {
+      return this.signedStatusList();
+    }
+    if (!this.credCfg?.resolver) {
+      throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `no credential resolver configured to fetch status list for ${normIss}`);
+    }
+    return this.credCfg.resolver.fetchStatusList(normIss, statusUrl);
+  }
+
+  /** Produces a signed Ed25519 revocation status list JWS (`typ: vap-status+jwt`). */
+  async signedStatusList(): Promise<string> {
+    const { signingKey, issuerUrl } = this.requireSigning();
+    const nowMs = this.clock();
+    const nowSec = Math.floor(nowMs / 1000);
+    const ttl = this.credCfg?.statusTtlSeconds ?? DEFAULT_STATUS_TTL_SECONDS;
+    const rows = await this.tx((tx) => tx.listActiveRevokedCredentials(this.iso(nowMs)));
+    return signStatusList(
+      {
+        iss: issuerUrl,
+        iat: nowSec,
+        exp: nowSec + ttl,
+        revoked: rows.map((r) => ({ jti: r.jti, exp: Math.floor(Date.parse(r.expires_at) / 1000) })),
+      },
+      signingKey,
+    );
+  }
+
+  /**
+   * Checks live/cached revocation status and expiry for every link backing a credential grant.
+   * MUST always be called OUTSIDE any database transaction.
+   */
+  async checkGrantCredentialStatus(grant: Grant): Promise<void> {
+    if (grant.source?.kind !== "credential") return;
+    const nowSec = Math.floor(this.clock() / 1000);
+    const tol = this.credCfg?.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS;
+    const trustMap = this.trustedIssuersMap(false);
+    for (const link of grant.source.links) {
+      if (nowSec - tol >= link.exp) {
+        throw new VapError("CREDENTIAL_INVALID", `backing credential ${link.jti} has expired`, {
+          details: { denial_reason: "credential_invalid", jti: link.jti },
+        });
+      }
+      const normIss = normalizeIssuerUrl(link.iss);
+      const cfg = trustMap.get(normIss);
+      if (!cfg) {
+        throw new VapError("ISSUER_UNTRUSTED", `backing credential issuer ${normIss} is no longer trusted`, {
+          details: { denial_reason: "credential_invalid", issuer: normIss },
+        });
+      }
+      const jwksUrl = cfg.jwks_url ?? defaultJwksUrl(normIss);
+      const statusUrl = cfg.status_url ?? defaultStatusUrl(normIss);
+      let statusJws: string;
+      try {
+        statusJws = await this.resolveIssuerStatusList(normIss, statusUrl);
+      } catch (e) {
+        if (e instanceof VapError) throw e;
+        throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `unable to verify revocation status for ${normIss}`, { cause: e });
+      }
+      let jwks: JwksDocument;
+      try {
+        jwks = await this.resolveIssuerJwks(normIss, jwksUrl, "");
+      } catch (e) {
+        if (e instanceof VapError) throw e;
+        throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `unable to fetch JWKS for ${normIss}`, { cause: e });
+      }
+      const { revokedJtis } = await verifyStatusList(statusJws, normIss, jwks, nowSec, tol);
+      if (revokedJtis.has(link.jti)) {
+        throw new VapError("CREDENTIAL_REVOKED", `backing credential ${link.jti} from ${normIss} has been revoked`, {
+          details: { denial_reason: "credential_revoked", jti: link.jti, issuer: normIss },
+        });
+      }
+    }
+  }
+
+  /** Operator-only: mints a root Ed25519 grant credential from an existing local grant. */
+  async mintCredential(operator: Principal, grantId: string, req: CredentialMintRequest): Promise<CredentialMintResponse> {
+    return this.withActivity(operator, "credential.mint", { grant_id: grantId }, async () => {
+      this.requireRole(operator, "operator");
+      const { signingKey, issuerUrl } = this.requireSigning();
+      const nowMs = this.clock();
+      const nowSec = Math.floor(nowMs / 1000);
+      const nowIso = this.iso(nowMs);
+
+      const grant = await this.tx((tx) => tx.getGrant(grantId));
+      if (!grant) throw new VapError("NOT_FOUND", "grant not found");
+      if (grant.revoked_at !== null) {
+        throw new VapError("FORBIDDEN", "cannot mint credential from a revoked grant", { details: { denial_reason: "grant_revoked" } });
+      }
+      const grantExpSec = Math.floor(Date.parse(grant.expires_at) / 1000);
+      if (grantExpSec <= nowSec) {
+        throw new VapError("FORBIDDEN", "cannot mint credential from an expired grant", { details: { denial_reason: "grant_expired" } });
+      }
+
+      const grantScope: CredentialScope = {
+        allowed_actions: [...grant.allowed_actions],
+        allowed_targets: [...grant.allowed_targets],
+        risk_ceiling: grant.risk_ceiling,
+        preauthorized_actions: [...grant.preauthorized_actions],
+        max_items_per_operation: grant.limits.max_items_per_operation,
+        max_cost: grant.limits.max_cost ?? null,
+      };
+      const requestedScope: CredentialScope = req.scope
+        ? {
+            allowed_actions: req.scope.allowed_actions ?? grantScope.allowed_actions,
+            allowed_targets: req.scope.allowed_targets ?? grantScope.allowed_targets,
+            risk_ceiling: req.scope.risk_ceiling ?? grantScope.risk_ceiling,
+            preauthorized_actions: req.scope.preauthorized_actions ?? grantScope.preauthorized_actions,
+            max_items_per_operation:
+              req.scope.max_items_per_operation !== undefined ? req.scope.max_items_per_operation : grantScope.max_items_per_operation,
+            max_cost: req.scope.max_cost !== undefined ? req.scope.max_cost : grantScope.max_cost,
+          }
+        : grantScope;
+
+      const violations = checkScopeNarrows(requestedScope, grantScope);
+      if (violations.length > 0) {
+        throw new VapError("CREDENTIAL_INVALID", `credential scope exceeds grant: ${violations.join("; ")}`);
+      }
+
+      const ttl = Math.min(req.expires_in_seconds ?? DEFAULT_CREDENTIAL_TTL_SECONDS, MAX_CREDENTIAL_TTL_SECONDS);
+      const expSec = Math.min(nowSec + ttl, grantExpSec);
+      if (expSec <= nowSec) {
+        throw new VapError("FORBIDDEN", "grant expires too soon to mint a credential", { details: { denial_reason: "grant_expired" } });
+      }
+
+      const maxDepth = req.max_delegation_depth ?? 0;
+      const audience = normalizeIssuerUrl(req.audience);
+      const jti = newId("crd");
+      const claims: GrantCredentialClaims = {
+        iss: issuerUrl,
+        sub: grant.principal,
+        aud: audience,
+        iat: nowSec,
+        nbf: nowSec,
+        exp: expSec,
+        jti,
+        vap: {
+          authorized_by: operator.id,
+          scope: requestedScope,
+          max_delegation_depth: maxDepth,
+          parent: null,
+          status: defaultStatusUrl(issuerUrl),
+        },
+      };
+
+      const token = mintGrantCredential(claims, signingKey);
+      const digest = jwsDigest(token);
+      const chainDigest = computeChainDigest([digest]);
+      const expiresAt = new Date(expSec * 1000).toISOString();
+
+      await this.tx((tx) =>
+        tx.insertIssuedCredential({
+          jti,
+          grant_id: grant.id,
+          issuer: issuerUrl,
+          subject: grant.principal,
+          audience,
+          authorized_by: operator.id,
+          parent_jti: null,
+          parent_issuer: null,
+          parent_digest: null,
+          chain_digest: chainDigest,
+          max_delegation_depth: maxDepth,
+          expires_at: expiresAt,
+          revoked_at: null,
+          created_at: nowIso,
+        }),
+      );
+
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        jti,
+        grant_id: grant.id,
+        issuer: issuerUrl,
+        subject: grant.principal,
+        audience,
+        expires_at: expiresAt,
+        max_delegation_depth: maxDepth,
+        credential: token,
+        chain: [token],
+        chain_digest: chainDigest,
+      };
+    });
+  }
+
+  /**
+   * Verifies a presented credential chain (outside any DB transaction), intersects its scope with
+   * configured trust caps, and creates a local credential-backed grant for the caller.
+   */
+  async acceptCredential(caller: Principal, req: CredentialAcceptRequest): Promise<CredentialAcceptResponse> {
+    return this.withActivity(caller, "credential.accept", {}, async (act) => {
+      if (!this.issuerUrl) {
+        throw new VapError("CAPABILITY_UNAVAILABLE", "VAP_ISSUER_URL is not configured for accepting credentials");
+      }
+      const nowSec = Math.floor(this.clock() / 1000);
+      const verified = await verifyCredentialChain(req.chain, {
+        trustedIssuers: this.trustedIssuersMap(false),
+        expectedAudience: this.issuerUrl,
+        expectedSubject: caller.id,
+        resolveJwks: (issuer, jwksUrl, kid) => this.resolveIssuerJwks(issuer, jwksUrl, kid),
+        resolveStatusList: (issuer, statusUrl) => this.resolveIssuerStatusList(issuer, statusUrl),
+        nowSec,
+        clockToleranceSec: this.credCfg?.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS,
+      });
+
+      const grant: Grant = {
+        protocol_version: PROTOCOL_VERSION,
+        id: newId("grt"),
+        principal: caller.id,
+        allowed_actions: verified.effectiveScope.allowed_actions,
+        allowed_targets: verified.effectiveScope.allowed_targets,
+        risk_ceiling: verified.effectiveScope.risk_ceiling,
+        preauthorized_actions: verified.effectiveScope.preauthorized_actions,
+        limits: {
+          max_operations: null,
+          max_items_per_operation: verified.effectiveScope.max_items_per_operation,
+          max_concurrent_operations: null,
+          ...(verified.effectiveScope.max_cost ? { max_cost: verified.effectiveScope.max_cost } : {}),
+        },
+        expires_at: verified.expiresAt,
+        revocation_revision: 0,
+        revoked_at: null,
+        issuer: verified.links[0].claims.vap.authorized_by,
+        created_at: this.iso(),
+        source: {
+          kind: "credential",
+          chain_digest: verified.chainDigest,
+          issuers: verified.issuers,
+          jtis: verified.jtis,
+          links: verified.links.map((l) => l.summary),
+        },
+      };
+
+      await this.tx((tx) => tx.insertGrant(grant));
+      act.grant_id = grant.id;
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        grant,
+        chain_digest: verified.chainDigest,
+      };
+    });
+  }
+
+  /**
+   * Mints a narrower child credential link from a presented chain belonging to the caller.
+   * Verification of the parent chain runs outside any DB transaction.
+   */
+  async delegateCredential(caller: Principal, req: CredentialDelegateRequest): Promise<CredentialDelegateResponse> {
+    return this.withActivity(caller, "credential.delegate", {}, async () => {
+      const { signingKey, issuerUrl } = this.requireSigning();
+      const nowMs = this.clock();
+      const nowSec = Math.floor(nowMs / 1000);
+      const nowIso = this.iso(nowMs);
+
+      const lastToken = req.chain[req.chain.length - 1];
+      if (!lastToken) throw new VapError("CREDENTIAL_INVALID", "delegation chain must be non-empty");
+      const trustMap = this.trustedIssuersMap(true);
+
+      let parentExpectedAud = issuerUrl;
+      try {
+        const parts = lastToken.split(".");
+        if (parts.length === 3) {
+          const parsed = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as { iss?: unknown; aud?: unknown };
+          if (typeof parsed.iss === "string" && normalizeIssuerUrl(parsed.iss) === issuerUrl && typeof parsed.aud === "string") {
+            parentExpectedAud = normalizeIssuerUrl(parsed.aud);
+          }
+        }
+      } catch {
+        // verifyCredentialChain will report CREDENTIAL_INVALID
+      }
+
+      const verified = await verifyCredentialChain(req.chain, {
+        trustedIssuers: trustMap,
+        expectedAudience: parentExpectedAud,
+        expectedSubject: caller.id,
+        resolveJwks: (issuer, jwksUrl, kid) => this.resolveIssuerJwks(issuer, jwksUrl, kid),
+        resolveStatusList: (issuer, statusUrl) => this.resolveIssuerStatusList(issuer, statusUrl),
+        nowSec,
+        clockToleranceSec: this.credCfg?.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS,
+      });
+
+      const leaf = verified.leaf;
+      if (leaf.claims.vap.max_delegation_depth < 1) {
+        throw new VapError("CREDENTIAL_INVALID", "parent credential does not permit delegation (max_delegation_depth is 0)");
+      }
+      const childDepth = req.max_delegation_depth ?? leaf.claims.vap.max_delegation_depth - 1;
+      if (childDepth < 0 || childDepth >= leaf.claims.vap.max_delegation_depth) {
+        throw new VapError(
+          "CREDENTIAL_INVALID",
+          `delegated max_delegation_depth (${childDepth}) must be strictly less than parent (${leaf.claims.vap.max_delegation_depth})`,
+        );
+      }
+
+      const parentScope = leaf.claims.vap.scope;
+      const childScope: CredentialScope = req.scope
+        ? {
+            allowed_actions: req.scope.allowed_actions ?? parentScope.allowed_actions,
+            allowed_targets: req.scope.allowed_targets ?? parentScope.allowed_targets,
+            risk_ceiling: req.scope.risk_ceiling ?? parentScope.risk_ceiling,
+            preauthorized_actions: req.scope.preauthorized_actions ?? parentScope.preauthorized_actions,
+            max_items_per_operation:
+              req.scope.max_items_per_operation !== undefined ? req.scope.max_items_per_operation : parentScope.max_items_per_operation,
+            max_cost: req.scope.max_cost !== undefined ? req.scope.max_cost : parentScope.max_cost,
+          }
+        : parentScope;
+
+      const violations = checkScopeNarrows(childScope, parentScope);
+      if (violations.length > 0) {
+        throw new VapError("CREDENTIAL_INVALID", `delegated scope widens parent scope: ${violations.join("; ")}`);
+      }
+
+      const ttl = Math.min(req.expires_in_seconds ?? DEFAULT_CREDENTIAL_TTL_SECONDS, MAX_CREDENTIAL_TTL_SECONDS);
+      const expSec = Math.min(nowSec + ttl, leaf.claims.exp);
+      if (expSec <= nowSec) {
+        throw new VapError("CREDENTIAL_INVALID", "parent credential expires too soon to delegate");
+      }
+
+      const audience = normalizeIssuerUrl(req.audience);
+      const jti = newId("crd");
+      const childClaims: GrantCredentialClaims = {
+        iss: issuerUrl,
+        sub: req.subject,
+        aud: audience,
+        iat: nowSec,
+        nbf: nowSec,
+        exp: expSec,
+        jti,
+        vap: {
+          authorized_by: caller.id,
+          scope: childScope,
+          max_delegation_depth: childDepth,
+          parent: {
+            iss: leaf.summary.iss,
+            jti: leaf.summary.jti,
+            digest: leaf.digest,
+          },
+          status: defaultStatusUrl(issuerUrl),
+        },
+      };
+
+      const childToken = mintGrantCredential(childClaims, signingKey);
+      const newChain = [...req.chain, childToken];
+      const chainDigest = computeChainDigestFromTokens(newChain);
+      const expiresAt = new Date(expSec * 1000).toISOString();
+
+      await this.tx((tx) =>
+        tx.insertIssuedCredential({
+          jti,
+          grant_id: null,
+          issuer: issuerUrl,
+          subject: req.subject,
+          audience,
+          authorized_by: caller.id,
+          parent_jti: leaf.summary.jti,
+          parent_issuer: leaf.summary.iss,
+          parent_digest: leaf.digest,
+          chain_digest: chainDigest,
+          max_delegation_depth: childDepth,
+          expires_at: expiresAt,
+          revoked_at: null,
+          created_at: nowIso,
+        }),
+      );
+
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        jti,
+        issuer: issuerUrl,
+        subject: req.subject,
+        audience,
+        expires_at: expiresAt,
+        max_delegation_depth: childDepth,
+        credential: childToken,
+        chain: newChain,
+        chain_digest: chainDigest,
+      };
+    });
+  }
+
+  /** Revokes one issued credential by jti (operator-only; takes effect on the next status list). */
+  async revokeIssuedCredential(operator: Principal, jti: string): Promise<boolean> {
+    return this.withActivity(operator, "credential.revoke", {}, async () => {
+      this.requireRole(operator, "operator");
+      return this.tx((tx) => tx.revokeIssuedCredential(jti, this.iso()));
+    });
   }
 
   // ---------------------------------------------------------------- read authorization
@@ -516,6 +1027,10 @@ export class Coordinator {
   async openTask(p: Principal, req: TaskCreateRequest): Promise<Task> {
     return this.withActivity(p, "task.open", { grant_id: req.grant_id, resources: req.scope.resources }, async (act) => {
       this.validateChecks(req.required_checks);
+      const grantHead = await this.tx((tx) => tx.getGrant(req.grant_id));
+      if (grantHead && grantHead.principal === p.id && grantHead.source?.kind === "credential") {
+        await this.checkGrantCredentialStatus(grantHead);
+      }
       return this.tx(async (tx) => {
         const grant = await tx.getGrant(req.grant_id);
         if (!grant) throw new VapError("NOT_FOUND", "grant not found for this principal");
@@ -674,10 +1189,14 @@ export class Coordinator {
     });
   }
 
-  async taskLineage(p: Principal, id: string, format: LineageFormat = "prov"): Promise<LineageResponse> {
+  async taskLineage(p: Principal, id: string, format: LineageFormat = "prov", opts: { signed?: boolean } = {}): Promise<LineageResponse> {
     if (format !== "prov" && format !== "mermaid") {
       throw new VapError("INVALID_ARGUMENT", `unsupported lineage format ${String(format)}; expected prov or mermaid`);
     }
+    if (opts.signed && format !== "prov") {
+      throw new VapError("INVALID_ARGUMENT", "signed lineage export is only supported for format=prov");
+    }
+    const signing = opts.signed ? this.requireSigning() : null;
     return this.withActivity(p, "task.lineage", { task_id: id }, async (act) => {
       const input = await this.tx(async (tx): Promise<TaskLineageInput> => {
         const task = await tx.getTask(id);
@@ -692,8 +1211,12 @@ export class Coordinator {
         const revisions = await tx.listTaskRevisions(task.id);
         const rawPlans = await tx.listPlansForTask(task.id, 500);
         const plans: LineagePlanBundle[] = [];
+        const approvalByOp = new Map<string, string>();
         for (const plan of rawPlans) {
           const approvals = await tx.listApprovalsForPlan(plan.id);
+          for (const a of approvals) {
+            if (a.consumed_by_operation_id) approvalByOp.set(a.consumed_by_operation_id, a.id);
+          }
           const evaluation = this.evaluate(plan, task, grant, approvals);
           plans.push({ plan, evaluation, approvals });
         }
@@ -707,7 +1230,7 @@ export class Coordinator {
           const events = await tx.listEvents(op.id, 0, 500);
           const evidence = await tx.listEvidenceForOperation(op.id);
           const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
-          const receipt = buildReceipt(operationView(op), plan, evidence, descriptor, generatedAt);
+          const receipt = buildReceipt(operationView(op), plan, evidence, descriptor, generatedAt, grant, approvalByOp.get(op.id) ?? null);
           operations.push({ operation: op, receipt, attempts, events, evidence });
         }
         const taskEvidence = await tx.listEvidenceForTask(task.id, task.contract_revision);
@@ -742,14 +1265,22 @@ export class Coordinator {
           summary,
         };
       }
-      return {
+      const prov = buildProvDocument(input);
+      const res: LineageResponse = {
         protocol_version: PROTOCOL_VERSION,
         task_id: input.task.id,
         format: "prov",
         generated_at: input.generatedAt,
-        prov: buildProvDocument(input),
+        prov,
         summary,
       };
+      if (signing) {
+        const signed = signLineage(prov, signing.signingKey);
+        res.signature = signed.signature;
+        res.issuer = signing.issuerUrl;
+        res.kid = signed.kid;
+      }
+      return res;
     });
   }
 
@@ -856,6 +1387,7 @@ export class Coordinator {
       required_checks: plan.required_checks,
       policy_revision: plan.policy_revision,
       grant_revocation_revision: plan.grant_revocation_revision,
+      grant_chain_digest: plan.grant_chain_digest ?? null,
       expires_at: plan.expires_at,
       recovery_of: plan.recovery_of,
       frozen: plan.frozen,
@@ -895,6 +1427,9 @@ export class Coordinator {
           throw new VapError("FORBIDDEN", "task is suspended pending operator review", {
             details: { denial_reason: "task_suspended", suspended_at: task.suspended_at, suspension_reason: task.suspension_reason ?? null },
           });
+        }
+        if (grant.source?.kind === "credential") {
+          await this.checkGrantCredentialStatus(grant);
         }
 
         const pre = evaluateGrant({ grant, principalId: p.id, actionId: descriptor.id, tier: descriptor.risk_tier, resources: [], taskScope: task.scope, now: this.clock() });
@@ -1004,6 +1539,7 @@ export class Coordinator {
           affected_resources: prep.affected_resources,
           item_count: prep.item_count,
           cost_estimate: costEstimate,
+          grant_chain_digest: grant.source?.kind === "credential" ? grant.source.chain_digest : null,
         };
         const stored: StoredPlan = { ...base, digest: this.planDigest(base) };
         await this.tx((tx) => tx.insertPlan(stored));
@@ -1123,6 +1659,14 @@ export class Coordinator {
       }
       const keyDigest = this.requestKeyDigest(p.id, planHead.action_id, req.request_key);
       const requestDigest = keyedDigest(this.key, { v: 1, plan_id: planHead.id, plan_digest: planHead.digest });
+
+      const existingHead = await this.tx((tx) => tx.findOperationByRequestKey(keyDigest));
+      if (!existingHead) {
+        const grantHead = await this.tx((tx) => tx.getGrant(planHead.grant_id));
+        if (grantHead?.source?.kind === "credential") {
+          await this.checkGrantCredentialStatus(grantHead);
+        }
+      }
 
       for (let attempt = 1; ; attempt++) {
         try {
@@ -1379,10 +1923,19 @@ export class Coordinator {
     return this.tx(async (tx) => {
       const op = await this.loadOperation(tx, p, id);
       const plan = (await tx.getPlan(op.plan_id))!;
+      const grant = await tx.getGrant(plan.grant_id);
+      const approvals = await tx.listApprovalsForPlan(plan.id);
+      const consumed = approvals.find((a) => a.consumed_by_operation_id === op.id) ?? null;
       const evidence = await tx.listEvidenceForOperation(op.id);
       const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
-      return buildReceipt(operationView(op), plan, evidence, descriptor, this.iso());
+      return buildReceipt(operationView(op), plan, evidence, descriptor, this.iso(), grant, consumed?.id ?? null);
     });
+  }
+
+  async signedReceipt(p: Principal, id: string): Promise<SignedReceipt> {
+    const { signingKey, issuerUrl } = this.requireSigning();
+    const receipt = await this.receipt(p, id);
+    return signReceipt(receipt, signingKey, issuerUrl);
   }
 
   // ---------------------------------------------------------------- dispatch (worker side)
@@ -1465,6 +2018,22 @@ export class Coordinator {
     }, Math.max(1000, Math.floor(this.opts.claimLeaseMs / 3)));
     heartbeat.unref?.();
     try {
+      // Check backing credential revocation/status OUTSIDE any DB transaction before dispatch.
+      const preGrant = await this.tx(async (tx) => {
+        const op = await tx.getOperation(operationId);
+        if (!op || op.execution_status !== "queued" || op.cancel_requested) return null;
+        return tx.getGrant(op.grant_id);
+      });
+      let credentialDenial: VapError | null = null;
+      if (preGrant?.source?.kind === "credential") {
+        try {
+          await this.checkGrantCredentialStatus(preGrant);
+        } catch (e) {
+          credentialDenial =
+            e instanceof VapError ? e : new VapError("CREDENTIAL_STATUS_UNAVAILABLE", "credential revocation status unavailable", { cause: e });
+        }
+      }
+
       const step: DispatchStep = await this.tx(async (tx) => {
         if (!(await tx.holdsClaim(operationId, fence))) return { kind: "lost" };
         const op = await tx.getOperation(operationId, true);
@@ -1485,7 +2054,7 @@ export class Coordinator {
           await this.propagateRecovery(tx, op, `worker:${workerId}`);
           return { kind: "final", op };
         }
-        const denial = this.dispatchDenial(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id));
+        const denial = credentialDenial ?? this.dispatchDenial(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id));
         if (denial) {
           op.execution_status = "failed";
           op.effects = this.notAppliedEffects(descriptor, "dispatch denied before submission");
@@ -1562,6 +2131,16 @@ export class Coordinator {
       attempt,
       recheck: async () => {
         recheckCalled = true;
+        const grantForCheck = await this.tx((tx) => tx.getGrant(plan.grant_id));
+        if (grantForCheck?.source?.kind === "credential") {
+          try {
+            await this.checkGrantCredentialStatus(grantForCheck);
+          } catch (e) {
+            throw new RecheckDenied(
+              e instanceof VapError ? e : new VapError("CREDENTIAL_STATUS_UNAVAILABLE", "credential revocation status unavailable", { cause: e }),
+            );
+          }
+        }
         const denial = await this.tx(async (tx) => {
           if (!(await tx.holdsClaim(op.id, fence))) return new VapError("CONFLICT", "worker claim lost before submission");
           const cur = await tx.getOperation(op.id);

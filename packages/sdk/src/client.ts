@@ -1,3 +1,4 @@
+import type { JwksDocument } from "@verified-action-protocol/credentials";
 import { PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, VapError } from "@verified-action-protocol/protocol";
 import type {
   ActionListEntry,
@@ -5,6 +6,11 @@ import type {
   ActivityResult,
   Approval,
   ApprovalCreateRequest,
+  CredentialAcceptResponse,
+  CredentialDelegateRequest,
+  CredentialDelegateResponse,
+  CredentialMintRequest,
+  CredentialMintResponse,
   Evidence,
   Grant,
   GrantCreateRequest,
@@ -17,9 +23,11 @@ import type {
   OperationEvent,
   Plan,
   PlanCreateRequest,
+  ProtocolVersion,
   Receipt,
   ReconcileResolution,
   RecoveryMode,
+  SignedReceipt,
   Task,
   TaskCreateRequest,
   TaskOutcome,
@@ -88,7 +96,7 @@ export class VapClient {
     return { status: res.status, data: parsed as T, headers: res.headers };
   }
 
-  private envelope<T extends object>(b: T): T & { protocol_version: "0.1" } {
+  private envelope<T extends object>(b: T): T & { protocol_version: ProtocolVersion } {
     return { protocol_version: PROTOCOL_VERSION, ...b };
   }
 
@@ -167,6 +175,33 @@ export class VapClient {
   async receipt(id: string): Promise<Receipt> {
     return (await this.call<Receipt>("GET", `/v1/operations/${encodeURIComponent(id)}/receipt`)).data;
   }
+  async signedReceipt(id: string): Promise<SignedReceipt> {
+    return (await this.call<SignedReceipt>("GET", `/v1/operations/${encodeURIComponent(id)}/receipt?signed=true`)).data;
+  }
+  async jwks(): Promise<JwksDocument> {
+    const res = await this.fetchImpl(`${this.base}/.well-known/vap/jwks.json`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(this.opts.timeoutMs ?? 60_000),
+    });
+    if (!res.ok) throw new VapError("UNAVAILABLE", `JWKS endpoint returned HTTP ${res.status}`);
+    return (await res.json()) as JwksDocument;
+  }
+  async statusList(): Promise<string> {
+    const res = await this.fetchImpl(`${this.base}/.well-known/vap/status`, {
+      headers: { accept: "application/vap-status+jwt, text/plain" },
+      signal: AbortSignal.timeout(this.opts.timeoutMs ?? 60_000),
+    });
+    if (!res.ok) throw new VapError("UNAVAILABLE", `status list endpoint returned HTTP ${res.status}`);
+    return (await res.text()).trim();
+  }
+  async acceptCredential(chain: string[]): Promise<CredentialAcceptResponse> {
+    await this.ensureCompatible();
+    return (await this.call<CredentialAcceptResponse>("POST", "/v1/credentials/accept", this.envelope({ chain }))).data;
+  }
+  async delegate(req: Body<CredentialDelegateRequest>): Promise<CredentialDelegateResponse> {
+    await this.ensureCompatible();
+    return (await this.call<CredentialDelegateResponse>("POST", "/v1/credentials/delegate", this.envelope(req))).data;
+  }
   async evidence(id: string): Promise<Evidence[]> {
     return (await this.call<{ evidence: Evidence[] }>("GET", `/v1/operations/${encodeURIComponent(id)}/evidence`)).data.evidence;
   }
@@ -198,6 +233,10 @@ export class VapClient {
   }
   async revokeGrant(id: string): Promise<Grant> {
     return (await this.call<Grant>("POST", `/v1/operator/grants/${encodeURIComponent(id)}/revoke`, this.envelope({}))).data;
+  }
+  async mintCredential(grantId: string, req: Body<CredentialMintRequest>): Promise<CredentialMintResponse> {
+    await this.ensureCompatible();
+    return (await this.call<CredentialMintResponse>("POST", `/v1/operator/grants/${encodeURIComponent(grantId)}/credentials`, this.envelope(req))).data;
   }
   async decideApproval(req: Body<ApprovalCreateRequest>): Promise<Approval> {
     return (await this.call<Approval>("POST", "/v1/operator/approvals", this.envelope(req))).data;

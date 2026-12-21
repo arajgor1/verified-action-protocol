@@ -77,6 +77,8 @@ export function evaluatePlan(plan: StoredPlan, ctx: PlanEvaluationContext): Plan
     if (ctx.grant.revocation_revision !== plan.grant_revocation_revision) stale.push("grant was revoked or modified since preparation");
     if (ctx.grant.revoked_at !== null) stale.push("grant has been revoked");
     if (Date.parse(ctx.grant.expires_at) <= ctx.now) stale.push("grant has expired");
+    const currentChain = ctx.grant.source?.kind === "credential" ? ctx.grant.source.chain_digest : null;
+    if ((plan.grant_chain_digest ?? null) !== currentChain) stale.push("grant credential chain changed since preparation");
   }
 
   // Latest decision bound to this exact digest wins.
@@ -146,7 +148,15 @@ export function latestAggregateEvidence(evidence: Evidence[]): Map<string, Evide
   return out;
 }
 
-export function buildReceipt(op: Operation, plan: StoredPlan, evidence: Evidence[], descriptor: ActionDescriptor | null, now: string): Receipt {
+export function buildReceipt(
+  op: Operation,
+  plan: StoredPlan,
+  evidence: Evidence[],
+  descriptor: ActionDescriptor | null,
+  now: string,
+  grant: Grant | null = null,
+  approvalId: string | null = null,
+): Receipt {
   const latest = latestAggregateEvidence(evidence);
   const checks: ReceiptCheck[] = [];
   for (const c of plan.required_checks) {
@@ -200,6 +210,10 @@ export function buildReceipt(op: Operation, plan: StoredPlan, evidence: Evidence
 
   const modes = descriptor?.recovery_modes.map((m) => m.mode) ?? [];
   const recoverable = modes.length > 0 && op.effects.some((e) => e.status === "applied") && !isUnresolved(op.execution_status);
+  const credentialChain =
+    grant?.source?.kind === "credential"
+      ? { issuers: grant.source.issuers, jtis: grant.source.jtis, digest: grant.source.chain_digest }
+      : null;
   return {
     protocol_version: PROTOCOL_VERSION,
     operation_id: op.id,
@@ -215,6 +229,13 @@ export function buildReceipt(op: Operation, plan: StoredPlan, evidence: Evidence
     unverified_effects: unverified,
     recovery: { modes, available: recoverable, status: op.recovery_status, recovery_operation_ids: op.recovery_operation_ids },
     retry_guidance: retryGuidance(op.execution_status, op.verification_status, op.effects),
+    authority: {
+      grant_id: plan.grant_id,
+      plan_id: plan.id,
+      approval_id: approvalId,
+      principal: op.principal,
+      credential_chain: credentialChain,
+    },
     generated_at: now,
   };
 }

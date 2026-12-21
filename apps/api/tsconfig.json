@@ -4,6 +4,7 @@
   "include": ["src"],
   "references": [
     { "path": "../../packages/protocol" },
+    { "path": "../../packages/credentials" },
     { "path": "../../packages/core" },
     { "path": "../../packages/store-postgres" },
     { "path": "../../packages/adapters" }

@@ -42,7 +42,7 @@ test("every schema compiles under strict mode with a pinned draft", () => {
     assert.match(String(s.$id), /^https:\/\/schemas\.vap\.invalid\/0\.1\//, file);
   }
   const v = schemaValidator();
-  for (const name of ["task", "observation", "action", "plan", "operation", "evidence", "grant", "approval", "event", "activity"] as SchemaName[]) {
+  for (const name of ["task", "observation", "action", "plan", "operation", "evidence", "grant", "approval", "event", "activity", "grant_credential", "status_list", "signed_receipt"] as SchemaName[]) {
     assert.ok(Array.isArray(v.check(name, {})), name);
   }
 });
@@ -74,5 +74,7 @@ test("requests reject unknown and identity fields", () => {
 
 test("unsupported protocol versions produce a compatibility error", () => {
   assert.throws(() => P.assertProtocolVersion({ protocol_version: "1.0" }), (e: unknown) => e instanceof P.VapError && e.code === "UNSUPPORTED_PROTOCOL_VERSION");
+  assert.throws(() => P.assertProtocolVersion({ protocol_version: "0.3" }), (e: unknown) => e instanceof P.VapError && e.code === "UNSUPPORTED_PROTOCOL_VERSION");
   assert.doesNotThrow(() => P.assertProtocolVersion({ protocol_version: "0.1" }));
+  assert.doesNotThrow(() => P.assertProtocolVersion({ protocol_version: "0.2" }));
 });

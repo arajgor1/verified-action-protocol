@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vap.invalid/0.1/status_list.schema.json",
+  "title": "StatusList",
+  "description": "Claims carried in a VAP issuer revocation status list JWS (typ: vap-status+jwt).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["iss", "iat", "exp", "revoked"],
+  "properties": {
+    "iss": { "type": "string", "format": "uri", "maxLength": 512 },
+    "iat": { "type": "integer", "minimum": 1 },
+    "exp": { "type": "integer", "minimum": 1 },
+    "revoked": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["jti", "exp"],
+        "properties": {
+          "jti": { "type": "string", "minLength": 8, "maxLength": 128 },
+          "exp": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  }
+}

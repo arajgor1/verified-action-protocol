@@ -2,8 +2,16 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import {
+  decodeJwsParts,
+  normalizeIssuerUrl,
+  verifyCredentialChain,
+  verifySignedReceipt,
+  type JwksDocument,
+  type TrustedIssuerConfig,
+} from "@verified-action-protocol/credentials";
 import { VapError } from "@verified-action-protocol/protocol";
-import type { Operation, Receipt } from "@verified-action-protocol/protocol";
+import type { Operation, Receipt, SignedReceipt } from "@verified-action-protocol/protocol";
 import { VapClient } from "./client.js";
 import { renderLineageHtml } from "./lineage-html.js";
 import { tokenFromEnv } from "./tokens.js";
@@ -261,6 +269,121 @@ async function cloudBuild(config: string, substitutions: Record<string, string>,
   return desc.id;
 }
 
+async function loadJsonOrUrl<T>(src: string): Promise<T> {
+  if (/^https?:\/\//i.test(src)) {
+    const res = await fetch(src, { headers: { accept: "application/json" } });
+    if (!res.ok) throw new Error(`failed to fetch ${src}: HTTP ${res.status}`);
+    return (await res.json()) as T;
+  }
+  return JSON.parse(readFileSync(src, "utf8")) as T;
+}
+
+async function loadTextOrUrl(src: string): Promise<string> {
+  if (/^https?:\/\//i.test(src)) {
+    const res = await fetch(src, { headers: { accept: "application/vap-status+jwt, text/plain" } });
+    if (!res.ok) throw new Error(`failed to fetch ${src}: HTTP ${res.status}`);
+    return (await res.text()).trim();
+  }
+  return readFileSync(src, "utf8").trim();
+}
+
+async function credentialVerify(flags: Record<string, string | true>): Promise<void> {
+  const chainSrc = typeof flags.chain === "string" ? flags.chain : "";
+  const jwksSrc = typeof flags.jwks === "string" ? flags.jwks : "";
+  const audience = typeof flags.audience === "string" ? flags.audience : "";
+  const subject = typeof flags.subject === "string" ? flags.subject : undefined;
+  const statusSrc = typeof flags.status === "string" ? flags.status : undefined;
+  if (!chainSrc || !jwksSrc || !audience) {
+    throw new Error("usage: vap credential verify --chain <file|jws,...> --jwks <file|url> --audience <url> [--subject <principal>] [--status <file|url>]");
+  }
+  let chain: string[];
+  if (existsSync(chainSrc)) {
+    const raw = readFileSync(chainSrc, "utf8").trim();
+    if (raw.startsWith("[") || raw.startsWith("{")) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) chain = parsed.map(String);
+      else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { chain?: unknown }).chain)) chain = ((parsed as { chain: unknown[] }).chain).map(String);
+      else if (parsed && typeof parsed === "object" && typeof (parsed as { credential?: unknown }).credential === "string") chain = [(parsed as { credential: string }).credential];
+      else throw new Error("chain file must be a JSON array, {chain: [...]}, {credential: '...'}, or compact JWS text");
+    } else {
+      chain = raw.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+    }
+  } else {
+    chain = chainSrc.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  const jwks = await loadJsonOrUrl<JwksDocument>(jwksSrc);
+  const issuers = new Map<string, TrustedIssuerConfig>();
+  for (const token of chain) {
+    const iss = String(decodeJwsParts(token).payload.iss ?? "");
+    if (!iss) throw new Error("credential link missing iss");
+    const norm = normalizeIssuerUrl(iss);
+    if (!issuers.has(norm)) {
+      issuers.set(norm, {
+        issuer: norm,
+        cap: {
+          max_risk_ceiling: 3,
+          allowed_actions: ["*"],
+          allowed_targets: ["issue://*", "cli://*", "workspace://*", "http://*", "https://*", "browser://*"],
+        },
+      });
+    }
+  }
+  const verified = await verifyCredentialChain(chain, {
+    trustedIssuers: issuers,
+    expectedAudience: audience,
+    expectedSubject: subject,
+    resolveJwks: async () => jwks,
+    resolveStatusList: async (_iss, statusUrl) => {
+      if (statusSrc) return loadTextOrUrl(statusSrc);
+      return loadTextOrUrl(statusUrl);
+    },
+  });
+  out(
+    JSON.stringify(
+      {
+        valid: true,
+        chain_digest: verified.chainDigest,
+        issuers: verified.issuers,
+        jtis: verified.jtis,
+        subject: verified.leaf.summary.sub,
+        audience: verified.leaf.summary.aud,
+        expires_at: verified.expiresAt,
+        effective_scope: verified.effectiveScope,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function receiptVerify(flags: Record<string, string | true>): Promise<void> {
+  const receiptSrc = typeof flags.receipt === "string" ? flags.receipt : "";
+  const jwksSrc = typeof flags.jwks === "string" ? flags.jwks : "";
+  const expectedIssuer = typeof flags.issuer === "string" ? flags.issuer : undefined;
+  if (!receiptSrc || !jwksSrc) {
+    throw new Error("usage: vap receipt verify --receipt <file> --jwks <file|url> [--issuer <url>]");
+  }
+  const raw = readFileSync(receiptSrc, "utf8").trim();
+  const input: SignedReceipt | string = raw.startsWith("{") ? (JSON.parse(raw) as SignedReceipt) : raw;
+  const jwks = await loadJsonOrUrl<JwksDocument>(jwksSrc);
+  const verified = await verifySignedReceipt(input, jwks, { expectedIssuer });
+  out(
+    JSON.stringify(
+      {
+        valid: true,
+        operation_id: verified.receipt.operation_id,
+        task_id: verified.receipt.task_id,
+        outcome: verified.receipt.outcome,
+        authority: verified.receipt.authority ?? null,
+        kid: verified.header.kid,
+        digest: verified.digest,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 async function main(): Promise<void> {
   const { pos, flags } = parseFlags(process.argv.slice(2));
   const [a, b, c] = pos;
@@ -268,6 +391,8 @@ async function main(): Promise<void> {
   if (a === "task" && b === "inspect" && c) return taskInspect(c, flags);
   if (a === "operation" && b === "inspect" && c) return operationInspect(c, flags);
   if (a === "lineage" && b === "export") return lineageExport(flags);
+  if (a === "credential" && b === "verify") return credentialVerify(flags);
+  if (a === "receipt" && b === "verify") return receiptVerify(flags);
   if (a === "cloud" && b === "demo") {
     const commit = (await run("git", ["rev-parse", "HEAD"], { capture: true })).trim();
     await cloudBuild("infra/gcp/cloudbuild.demo.yaml", { _RUN_ID: runId(), _COMMIT_SHA: commit }, await sourceArchive(commit));
@@ -301,7 +426,7 @@ async function main(): Promise<void> {
     await cloudBuild("infra/gcp/cloudbuild.release.yaml", { _RUN_ID: runId(), _COMMIT_SHA: commit }, await sourceArchive(commit, true));
     return;
   }
-  out("usage: vap doctor [--remote] | task inspect <id> | operation inspect <id> [--evidence] [--events] | lineage export --task <id> [--format prov|mermaid] [--html <file>] | cloud demo | cloud test --suite <s> --commit <sha> | cloud deploy --environment staging --image <digest> | cloud cleanup --run <id> | release check --commit <sha>");
+  out("usage: vap doctor [--remote] | task inspect <id> | operation inspect <id> [--evidence] [--events] | lineage export --task <id> [--format prov|mermaid] [--html <file>] [--signed] | credential verify --chain <file|jws> --jwks <file|url> --audience <url> | receipt verify --receipt <file> --jwks <file|url> | cloud demo | cloud test --suite <s> --commit <sha> | cloud deploy --environment staging --image <digest> | cloud cleanup --run <id> | release check --commit <sha>");
   process.exitCode = 2;
 }
 

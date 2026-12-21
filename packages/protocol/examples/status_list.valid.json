@@ -1,0 +1,11 @@
+{
+  "iss": "https://issuer.vap.example",
+  "iat": 1767225600,
+  "exp": 1767225660,
+  "revoked": [
+    {
+      "jti": "cred_revoked_0001",
+      "exp": 1767229200
+    }
+  ]
+}
