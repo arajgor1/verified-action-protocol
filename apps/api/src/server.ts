@@ -82,11 +82,36 @@ class TokenBuckets {
   }
 }
 
+/**
+ * Rate-limited requests are recorded as one activity row per principal per window, with a count
+ * of the ones not recorded individually, so a flood the limiter rejects does not become a flood of
+ * database writes.
+ */
+export class RateLimitLog {
+  private readonly windows = new Map<string, { start: number; suppressed: number }>();
+  constructor(private readonly windowMs: number) {}
+  /** Returns null to skip writing, or the number of rejections suppressed in the previous window. */
+  shouldRecord(principal: string, now = Date.now()): number | null {
+    const w = this.windows.get(principal);
+    if (w && now >= w.start && now - w.start < this.windowMs) {
+      w.suppressed++;
+      return null;
+    }
+    if (this.windows.size >= 10_000) {
+      for (const [k, v] of this.windows) if (now - v.start >= this.windowMs) this.windows.delete(k);
+      if (this.windows.size >= 10_000) this.windows.clear();
+    }
+    this.windows.set(principal, { start: now, suppressed: 0 });
+    return w?.suppressed ?? 0;
+  }
+}
+
 export function createApiServer(deps: ApiDeps): http.Server {
   const { coordinator: c, auth, log } = deps;
   const validator = schemaValidator();
   const metrics = new Metrics();
   const buckets = new TokenBuckets(deps.limits.perPrincipalRps);
+  const rateLimitLog = new RateLimitLog(60_000);
   let inFlight = 0;
 
   const readBody = (req: IncomingMessage): Promise<unknown> =>
@@ -503,14 +528,17 @@ export function createApiServer(deps: ApiDeps): http.Server {
           throw new VapError("FORBIDDEN", "authenticated principal has no VAP role; an operator must assign one");
         }
         if (!buckets.take(ctx.principal.id)) {
-          await c.recordActivity({
-            principal: ctx.principal.id,
-            method: "rate_limit",
-            result: "denied",
-            error_code: "LIMIT_EXCEEDED",
-            denial_reason: "rate_limited",
-            detail: `${req.method ?? "GET"} ${url.pathname}`,
-          });
+          const suppressed = rateLimitLog.shouldRecord(ctx.principal.id);
+          if (suppressed !== null) {
+            await c.recordActivity({
+              principal: ctx.principal.id,
+              method: "rate_limit",
+              result: "denied",
+              error_code: "LIMIT_EXCEEDED",
+              denial_reason: "rate_limited",
+              detail: `${req.method ?? "GET"} ${url.pathname}${suppressed > 0 ? `; ${suppressed} more rate-limited requests since the last recorded one were not recorded individually` : ""}`,
+            });
+          }
           throw new VapError("LIMIT_EXCEEDED", "rate limit exceeded", { status: 429, details: { denial_reason: "rate_limited" } });
         }
       }

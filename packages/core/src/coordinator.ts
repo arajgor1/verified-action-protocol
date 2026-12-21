@@ -180,6 +180,8 @@ class RecheckDenied extends Error {
 
 /** Matches the status_list schema's maxItems: a longer list is refused, never truncated. */
 const STATUS_LIST_MAX_ENTRIES = 10_000;
+/** How long a signed status list is reused before it is rebuilt (well under its 60 s lifetime). */
+const STATUS_LIST_CACHE_MS = 5_000;
 
 type DispatchStep =
   | { kind: "lost" }
@@ -204,6 +206,9 @@ export class Coordinator {
   private readonly executor: CloudExecutor | null;
   private readonly artifacts: ArtifactStore | null;
   private readonly credCfg: CoordinatorCredentialsConfig | null;
+  private statusListGeneration = 0;
+  private statusListCache: { jws: string; at: number; gen: number; kid: string } | null = null;
+  private statusListPending: { promise: Promise<string>; gen: number; kid: string } | null = null;
   private readonly syncVerifications = new Map<string, number>();
   readonly opts: Required<Omit<CoordinatorOptions, "digestKey" | "deploymentId" | "clock" | "log" | "executor" | "artifacts" | "credentials">>;
 
@@ -521,10 +526,42 @@ export class Coordinator {
     return this.credCfg.resolver.fetchStatusList(normIss, statusUrl);
   }
 
-  /** Produces a signed Ed25519 revocation status list JWS (`typ: vap-status+jwt`). */
+  /**
+   * The signed revocation status list (`typ: vap-status+jwt`). The list is served without
+   * authentication, so it is reused for up to STATUS_LIST_CACHE_MS and built at most once at a
+   * time; a revocation in this process invalidates it at once. Other processes (another API
+   * replica, the worker) see a revocation within the cache age; receivers cache longer anyway.
+   */
   async signedStatusList(): Promise<string> {
-    const { signingKey, issuerUrl } = this.requireSigning();
+    const { signingKey } = this.requireSigning();
     const nowMs = this.clock();
+    const gen = this.statusListGeneration;
+    const cached = this.statusListCache;
+    if (cached && cached.gen === gen && cached.kid === signingKey.kid && nowMs >= cached.at && nowMs - cached.at < STATUS_LIST_CACHE_MS) {
+      return cached.jws;
+    }
+    const pending = this.statusListPending;
+    if (pending && pending.gen === gen && pending.kid === signingKey.kid) return pending.promise;
+    const promise = this.buildStatusList(signingKey, nowMs).then((jws) => {
+      if (this.statusListGeneration === gen) this.statusListCache = { jws, at: nowMs, gen, kid: signingKey.kid };
+      return jws;
+    });
+    this.statusListPending = { promise, gen, kid: signingKey.kid };
+    try {
+      return await promise;
+    } finally {
+      if (this.statusListPending?.promise === promise) this.statusListPending = null;
+    }
+  }
+
+  /** Drops the cached status list so the next request reflects a revocation made here. */
+  private invalidateStatusList(): void {
+    this.statusListGeneration++;
+    this.statusListCache = null;
+  }
+
+  private async buildStatusList(signingKey: SigningKey, nowMs: number): Promise<string> {
+    const issuerUrl = this.requireSigning().issuerUrl;
     const nowSec = Math.floor(nowMs / 1000);
     const ttl = this.credCfg?.statusTtlSeconds ?? DEFAULT_STATUS_TTL_SECONDS;
     const rows = await this.tx((tx) => tx.listActiveRevokedCredentials(this.iso(nowMs), STATUS_LIST_MAX_ENTRIES + 1));
@@ -912,7 +949,9 @@ export class Coordinator {
   async revokeIssuedCredential(operator: Principal, jti: string): Promise<boolean> {
     return this.withActivity(operator, "credential.revoke", {}, async () => {
       this.requireRole(operator, "operator");
-      return this.tx((tx) => tx.revokeIssuedCredential(jti, this.iso()));
+      const revoked = await this.tx((tx) => tx.revokeIssuedCredential(jti, this.iso()));
+      this.invalidateStatusList();
+      return revoked;
     });
   }
 
@@ -1004,7 +1043,7 @@ export class Coordinator {
    */
   async revokeGrant(operator: Principal, id: string): Promise<Grant> {
     this.requireRole(operator, "operator");
-    return this.tx(async (tx) => {
+    const revoked = await this.tx(async (tx) => {
       const g = await tx.revokeGrant(id, this.iso());
       if (!g) throw new VapError("NOT_FOUND", "grant not found");
       for (const op of await tx.listRunningOperationsForGrant(id)) {
@@ -1020,6 +1059,9 @@ export class Coordinator {
       }
       return g;
     });
+    // Credentials minted from the grant are revoked with it (journal); publish that at once.
+    this.invalidateStatusList();
+    return revoked;
   }
 
   async setPrincipalRoles(operator: Principal, subject: string, roles: Principal["roles"]): Promise<void> {
