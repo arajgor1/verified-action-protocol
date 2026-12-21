@@ -1,6 +1,6 @@
 # ADR 0009: Verifiable permissions: signed grant credentials, delegation and signed receipts
 
-Status: proposed (protocol 0.2)
+Status: accepted (protocol 0.2)
 
 ## Context
 

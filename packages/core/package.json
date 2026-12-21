@@ -1,6 +1,6 @@
 {
   "name": "@verified-action-protocol/core",
-  "version": "0.1.0-rc.1",
+  "version": "0.2.0-rc.1",
   "description": "VAP plans, policy, lifecycle, reconciliation and verification",
   "license": "Apache-2.0",
   "type": "module",
@@ -9,7 +9,7 @@
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "files": ["dist"],
   "dependencies": {
-    "@verified-action-protocol/credentials": "0.1.0-rc.1",
-    "@verified-action-protocol/protocol": "0.1.0-rc.1"
+    "@verified-action-protocol/credentials": "0.2.0-rc.1",
+    "@verified-action-protocol/protocol": "0.2.0-rc.1"
   }
 }

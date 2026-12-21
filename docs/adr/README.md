@@ -9,5 +9,5 @@
 | [0005](0005-coordinator-owns-predicates.md) | Adapters read; the core evaluates predicates (split of `verify`) |
 | [0006](0006-node-http-no-framework.md) | `node:http` gateway without a web framework |
 | [0008](0008-request-key-retention.md) | Request-key retention, tombstones and purge |
-| [0009](0009-verifiable-permissions.md) | Verifiable permissions: signed grant credentials, delegation and signed receipts (proposed, protocol 0.2) |
-| [0010](0010-activity-cost-lineage.md) | Activity record, cost budgets and task lineage export (proposed, protocol 0.2) |
+| [0009](0009-verifiable-permissions.md) | Verifiable permissions: signed grant credentials, delegation and signed receipts (accepted, protocol 0.2) |
+| [0010](0010-activity-cost-lineage.md) | Activity record, cost budgets and task lineage export (accepted, protocol 0.2) |

@@ -7,15 +7,16 @@ and recovering when outcomes are uncertain.
 
 **Observe state. Prepare actions. Verify outcomes.**
 
-*Experimental release 0.1.0-rc.1 · TypeScript SDK · HTTP and command adapters · MCP bridge · Apache-2.0*
+*Experimental release 0.2.0-rc.1 · Protocol 0.2 (0.1 compatible) · TypeScript SDK & credentials · HTTP and command adapters · MCP bridge · Apache-2.0*
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24049563.svg)](https://doi.org/10.5281/zenodo.24049563)
 
 [Try the demo](#try-vap) · [Connect your application](docs/connect.md) · [Read the protocol](docs/protocol/overview.md)
 
-> **Experimental.** The protocol (0.1) and the APIs may change. The supported release is the core
-> runtime, the HTTP and registered-command adapters, the SDK and the MCP bridge, run as
-> containers. See [Status, security and limitations](#status-security-and-limitations).
+> **Experimental.** The protocol (0.2, backwards-compatible with 0.1 clients) and the APIs may
+> change. The supported release is the core runtime, the HTTP and registered-command adapters,
+> the SDK, the credentials verifier, and the MCP bridge, run as containers. See
+> [Status, security and limitations](#status-security-and-limitations).
 
 ## Why VAP exists
 
@@ -42,11 +43,12 @@ automatically understand arbitrary software.**
 | What the agent needs to know | What VAP provides |
 |---|---|
 | What is the current state? | Observations through registered adapters |
-| What actions are available? | Structured action descriptions and input schemas |
-| Am I allowed to do this? | Scoped grants and approval policies |
-| What am I about to change? | An immutable plan with declared effects |
-| Did the change actually happen? | Named checks, read-back evidence and a recorded outcome |
+| What actions are available? | Structured action descriptions, input schemas and cost estimates |
+| Am I allowed to do this? | Scoped grants, Ed25519 grant credentials with delegation chains, cost budgets and approval policies |
+| What am I about to change? | An immutable plan with declared effects and cost reservation |
+| Did the change actually happen? | Named checks, read-back evidence, signed receipts and a recorded outcome |
 | What if the reply disappears? | Durable operation tracking and reconciliation before retry |
+| How did this task unfold end to end? | Append-only activity log with closed denial reasons and W3C PROV-JSON / Mermaid / offline HTML task lineage export |
 
 ## When the reply is lost
 
@@ -325,22 +327,36 @@ shown as success.
 </details>
 
 <details>
-<summary>What v0.1 contains</summary>
+<summary>What v0.2 contains</summary>
 
-- **Protocol**: versioned JSON Schemas (draft 2020-12) for Task, Observation, Action, Plan,
-  Operation, Evidence, Grant, Approval and Event; method contracts, error codes with retry
+- **Protocol 0.2 (0.1 compatible)**: versioned JSON Schemas (draft 2020-12) for Task, Observation,
+  Action, Plan, Operation, Evidence, Grant, Approval, Event, Activity, GrantCredential, StatusList
+  and SignedReceipt; method contracts, closed denial reasons, cost budgets, error codes with retry
   dispositions, canonical JSON and keyed digests; executable examples validated in CI.
+- **Verifiable permissions (`@verified-action-protocol/credentials`)**: Ed25519 (`EdDSA`) signed
+  grant credentials (`vap-grant+jwt`), strict-narrowing multi-hop delegation chains (up to 4
+  links), trust-cap intersection, signed revocation status lists (`/.well-known/vap/status`, fail
+  closed), published JWKS (`/.well-known/vap/jwks.json`), signed receipts (`vap-receipt+jwt`) and
+  signed PROV-JSON lineage (`vap-lineage+jwt`), plus `vap credential verify` and `vap receipt
+  verify` CLI commands. Zero runtime dependencies beyond `node:crypto`.
+- **Activity, cost budgets and task lineage**: append-only `activity` record for allowed and
+  denied requests with closed denial reasons and repeated-denial flagging / optional task
+  suspension (`POST /v1/operator/tasks/{id}/resume`); exact micro-unit cost caps on grants and
+  tasks with reservation/settlement under the grant lock; `GET /v1/tasks/{id}/lineage` exporting
+  W3C PROV-JSON (including credential delegation chains), Mermaid diagrams, and self-contained
+  offline zero-network HTML via `vap lineage export` (sample lost-reply evidence in
+  `docs/demo/evidence/`).
 - **Runtime**: authenticated HTTP API, PostgreSQL journal with an outbox, fenced worker claims,
   immutable expiring plans, plan-bound single-use approvals, caller-scoped request keys,
   reconciliation, named-check verification, declared recovery and a sweeper.
 - **Adapters**: a configurable JSON **HTTP** adapter (SSRF-guarded, conditional writes,
-  destination deduplication with sealed lookups) and a **registered-command CLI** adapter
-  (argument arrays, workspace containment, process-group cleanup, bounded output, never answers
-  prompts). An experimental browser adapter exists but is disabled by default and not part of the
-  supported release.
+  destination deduplication with sealed lookups, optional cost specs and response cost pointers)
+  and a **registered-command CLI** adapter (argument arrays, workspace containment, process-group
+  cleanup, bounded output, never answers prompts). An experimental browser adapter exists but is
+  disabled by default and not part of the supported release.
 - **Integration**: a TypeScript client and adapter SDK, the `vap` CLI, and a stdio MCP bridge.
 - **Operations**: a read-only viewer that shows uncertainty first, structured redacted logs,
-  metrics and runbooks.
+  Prometheus denial/flag metrics and runbooks.
 
 </details>
 
@@ -350,7 +366,8 @@ shown as success.
 | Path | Contents |
 |---|---|
 | `packages/protocol` | JSON Schemas, types, canonical JSON, errors, outcome derivation, examples |
-| `packages/core` | policy, plans, lifecycle, reconciliation, verification, coordinator |
+| `packages/credentials` | Ed25519 grant credentials, delegation chains, status lists, signed receipts and lineage |
+| `packages/core` | policy, plans, lifecycle, cost budgets, lineage, reconciliation, verification, coordinator |
 | `packages/store-postgres` | migrations, journal, outbox, fenced claims |
 | `packages/sdk` | client, token providers, adapter SDK, static conformance, `vap` CLI |
 | `packages/adapters` | HTTP, browser, registered-CLI adapters |

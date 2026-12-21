@@ -1,6 +1,6 @@
 # ADR 0010: Activity record, cost budgets and task lineage export
 
-Status: proposed (protocol 0.2)
+Status: accepted (protocol 0.2)
 
 ## Context
 

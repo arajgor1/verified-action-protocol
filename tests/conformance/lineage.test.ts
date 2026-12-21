@@ -2,7 +2,7 @@
 // tasks export complete PROV-JSON (schema-validated), Mermaid and offline HTML via CLI.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -108,6 +108,12 @@ describe("ADR 0010 task lineage export", () => {
       assert.ok(!/<script[^>]+src=/i.test(html));
       const parsedProv = JSON.parse(readFileSync(provPath, "utf8"));
       assertValidProvJson(parsedProv);
+      const reportDir = process.env.VAP_REPORT_DIR;
+      if (reportDir) {
+        mkdirSync(reportDir, { recursive: true });
+        writeFileSync(path.join(reportDir, "lost-reply-lineage.prov.json"), readFileSync(provPath, "utf8"), "utf8");
+        writeFileSync(path.join(reportDir, "lost-reply-lineage.html"), html, "utf8");
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

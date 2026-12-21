@@ -4,6 +4,6 @@
   "type": "module",
   "description": "Minimal application that sends one action through VAP and reads the verified receipt",
   "dependencies": {
-    "@verified-action-protocol/sdk": "0.1.0-rc.1"
+    "@verified-action-protocol/sdk": "0.2.0-rc.1"
   }
 }

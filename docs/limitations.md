@@ -1,4 +1,4 @@
-# Known limitations (v0.1)
+# Known limitations (v0.2)
 
 These are design boundaries or open items, not bugs to hide.
 
@@ -10,7 +10,18 @@ These are design boundaries or open items, not bugs to hide.
 - No prompt-injection immunity. Observations are untrusted data; scope is enforced outside the
   model, which limits but does not eliminate misuse.
 - Verification runs in the VAP runtime process. It is a distinct read of persisted state, not
-  organizational or cryptographic independence. Remote attestation is future work.
+  organizational or cryptographic independence. Signed receipts (`vap-receipt+jwt`) and signed
+  lineage exports (`vap-lineage+jwt`) attest to what a VAP deployment recorded under its Ed25519
+  signing key, not hardware/remote attestation of the destination or the runtime host.
+- Revocation status lists (`/.well-known/vap/status`) are short-lived (60 s default) and cached up
+  to their `exp`. A credential revoked by an issuer may remain usable by a receiver until that
+  cached status list expires (at most 60 s unless configured shorter). If the status endpoint is
+  unreachable once the cache expires, receivers fail closed with `CREDENTIAL_STATUS_UNAVAILABLE`.
+- Cost budgets enforce declared per-call/per-item estimates and optional destination-reported
+  actuals in one unit per cap (no currency conversion, no billing ledger). An `unknown` operation
+  retains its reserved cost until reconciled or resolved by an operator.
+- Repeated-denial detection counts denials per `(grant, principal)` within a sliding window and
+  flags (or optionally suspends) the task; it does not auto-revoke grants.
 - Preview fidelity is `estimate` for HTTP, `none` for browser recipes and `estimate` for CLI
   recipes; only workspace snapshot restoration is `exact`.
 - Best-effort concurrency (read then unconditional write) can be interleaved by another writer.

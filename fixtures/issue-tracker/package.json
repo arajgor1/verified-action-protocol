@@ -1,6 +1,6 @@
 {
   "name": "@verified-action-protocol/fixture-issue-tracker",
-  "version": "0.1.0-rc.1",
+  "version": "0.2.0-rc.1",
   "private": true,
   "description": "Deterministic issue-tracker destination used by VAP demos, conformance and fault tests",
   "license": "Apache-2.0",

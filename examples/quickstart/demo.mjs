@@ -82,6 +82,8 @@ for (const e of await agent.evidence(second.operation.id)) {
 }
 const events = await agent.events(second.operation.id, 0, 100);
 out(`  events: ${events.events.map((e) => e.type).join(" -> ")}`);
+const lineage = await agent.taskLineage(t2.id, "prov");
+out(`  lineage: ${Object.keys(lineage.prov?.entity ?? {}).length} PROV entities, ${Object.keys(lineage.prov?.activity ?? {}).length} activities, verified_complete=${lineage.summary.verified_complete}`);
 
 // 3. Partial batch: two of four items apply; compensation closes exactly those two.
 const t3 = await agent.openTask({ goal: "Create four issues", grant_id: grant.id, scope, required_checks: [{ ...ownerCheck("dave", "{effect.resource_uri}"), scope: "each_effect" }] });
