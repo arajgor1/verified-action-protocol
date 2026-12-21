@@ -258,10 +258,11 @@ export function buildProvDocument(input: TaskLineageInput): ProvDocument {
   }
   entity[grantEntityId] = grantAttrs;
 
-  if (input.grant.source?.kind === "credential" && input.grant.source.links.length > 0) {
+  const grantSource = input.grant.source;
+  if (grantSource?.kind === "credential" && grantSource.links.length > 0) {
     let prevCredEid: string | null = null;
-    for (let idx = 0; idx < input.grant.source.links.length; idx++) {
-      const link = input.grant.source.links[idx];
+    for (let idx = 0; idx < grantSource.links.length; idx++) {
+      const link = grantSource.links[idx];
       const issuerAgId = qn("issuer", link.iss);
       if (!agent[issuerAgId]) {
         agent[issuerAgId] = {
@@ -320,7 +321,7 @@ export function buildProvDocument(input: TaskLineageInput): ProvDocument {
       prevCredEid = credEid;
     }
     if (prevCredEid) {
-      addDerived(grantEntityId, prevCredEid, { "vap:chain_digest": input.grant.source.chain_digest });
+      addDerived(grantEntityId, prevCredEid, { "vap:chain_digest": grantSource.chain_digest });
     }
     addAttrib(grantEntityId, deploymentAgentId);
   } else {
@@ -830,10 +831,12 @@ export function buildMermaidDiagram(input: TaskLineageInput): string {
   // Stage 1: Authority
   lines.push('  subgraph authority["1. Authority"]');
   const capText = input.grant.limits.max_cost ? ` cap ${input.grant.limits.max_cost.amount} ${input.grant.limits.max_cost.unit}` : "";
-  if (input.grant.source?.kind === "credential" && input.grant.source.links.length > 0) {
+  const mmdGrantSource = input.grant.source;
+  if (mmdGrantSource?.kind === "credential" && mmdGrantSource.links.length > 0) {
+    const credLinks = mmdGrantSource.links;
     const seenAuthNodes = new Set<string>();
     let prevCredMmd: string | null = null;
-    input.grant.source.links.forEach((link, idx) => {
+    credLinks.forEach((link, idx) => {
       const authNodeId = idx === 0 ? opNodeId : mmdId("delegator", link.authorized_by);
       if (!seenAuthNodes.has(authNodeId)) {
         seenAuthNodes.add(authNodeId);
@@ -846,7 +849,7 @@ export function buildMermaidDiagram(input: TaskLineageInput): string {
       } else {
         edges.push(`  ${authNodeId} -->|issues| ${credNodeId}`);
       }
-      if (idx < input.grant.source!.links.length - 1) {
+      if (idx < credLinks.length - 1) {
         const subNodeId = mmdId("delegator", link.sub);
         if (!seenAuthNodes.has(subNodeId)) {
           seenAuthNodes.add(subNodeId);
