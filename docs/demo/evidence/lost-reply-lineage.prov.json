@@ -1,0 +1,438 @@
+{
+  "prefix": {
+    "vap": "https://verifiedactionprotocol.org/ns/0.2#"
+  },
+  "agent": {
+    "vap:person_demo-operator": {
+      "prov:type": "prov:Person",
+      "prov:label": "Operator demo-operator",
+      "vap:stage": "authority",
+      "vap:role": "operator",
+      "vap:principal": "demo-operator"
+    },
+    "vap:agent_demo-agent": {
+      "prov:type": "prov:SoftwareAgent",
+      "prov:label": "Agent demo-agent",
+      "vap:stage": "authority",
+      "vap:role": "agent",
+      "vap:principal": "demo-agent"
+    },
+    "vap:deployment_test": {
+      "prov:type": "prov:SoftwareAgent",
+      "prov:label": "VAP deployment test",
+      "vap:stage": "authority",
+      "vap:role": "vap_deployment",
+      "vap:deployment_id": "test"
+    },
+    "vap:destination_http.issue_tracker": {
+      "prov:type": "prov:Organization",
+      "prov:label": "Destination http.issue_tracker",
+      "vap:stage": "execution",
+      "vap:role": "destination",
+      "vap:adapter_id": "http.issue_tracker"
+    }
+  },
+  "entity": {
+    "vap:grant_grt_wStiYtaNYZgMAdHybSZu": {
+      "prov:type": "vap:Grant",
+      "prov:label": "Grant grt_wStiYtaNYZgMAdHybSZu",
+      "vap:stage": "authority",
+      "vap:grant_id": "grt_wStiYtaNYZgMAdHybSZu",
+      "vap:principal": "demo-agent",
+      "vap:issued_by": "demo-operator",
+      "vap:risk_ceiling": 3,
+      "vap:allowed_actions": [
+        "issues.*",
+        "cli.*",
+        "browser.*"
+      ],
+      "vap:allowed_targets": [
+        "issue://issue-tracker/*",
+        "workspace://*",
+        "browser://issue-tracker/*"
+      ],
+      "vap:preauthorized_actions": [
+        "issues.create",
+        "issues.batch_create",
+        "browser.issues.create_via_form"
+      ],
+      "vap:created_at": "2026-12-21T06:45:52.392Z",
+      "vap:expires_at": "2026-12-21T07:45:52.392Z",
+      "vap:max_operations": 10,
+      "vap:max_items_per_operation": 10,
+      "vap:max_concurrent_operations": 2,
+      "vap:max_cost_unit": "USD",
+      "vap:max_cost_amount": 1,
+      "vap:source_kind": "local"
+    },
+    "vap:task_tsk_hH8dCbEumqh9AMrRyUY7_r1": {
+      "prov:type": "vap:Task",
+      "prov:label": "Task tsk_hH8dCbEumqh9AMrRyUY7 rev 1",
+      "vap:stage": "intent",
+      "vap:task_id": "tsk_hH8dCbEumqh9AMrRyUY7",
+      "vap:contract_revision": 1,
+      "vap:goal": "integration test task",
+      "vap:owner": "demo-agent",
+      "vap:scope_actions": [
+        "issues.*"
+      ],
+      "vap:scope_resources": [
+        "issue://issue-tracker/*"
+      ],
+      "vap:required_checks": [
+        "owner_matches"
+      ],
+      "vap:created_at": "2026-12-21T06:45:52.402Z",
+      "vap:revised_at": "2026-12-21T06:45:52.402Z"
+    },
+    "vap:plan_pln_NBk4vZoUNYG4O6I7W0vZ": {
+      "prov:type": "vap:Plan",
+      "prov:label": "Plan issues.create (pln_NBk4vZoUNYG4O6I7W0vZ)",
+      "vap:stage": "plan",
+      "vap:plan_id": "pln_NBk4vZoUNYG4O6I7W0vZ",
+      "vap:action_id": "issues.create",
+      "vap:adapter_id": "http.issue_tracker",
+      "vap:adapter_version": "0.1.0+cfg.72d85f52534e",
+      "vap:risk_tier": 2,
+      "vap:digest": "hmac-sha256:24891107ee3f23346db11cf0a4b785b7f338bc751fe2261a19c4723e20e7e771",
+      "vap:arguments_digest": "hmac-sha256:994f40efaf3310b03a52872ddc0c7691915fb062f6e175f7a1747bbd759c1ff2",
+      "vap:arguments_bytes": 51,
+      "vap:preview_summary": "Create an issue: POST /issues with fields [title, owner]. Remote behavior beyond the declared side effects is not simulated.",
+      "vap:preview_fidelity": "estimate",
+      "vap:approval_required": false,
+      "vap:status": "prepared",
+      "vap:created_at": "2026-12-21T06:45:52.464Z",
+      "vap:expires_at": "2026-12-21T06:50:52.464Z",
+      "vap:affected_resources": [
+        "issue://issue-tracker/issues/*"
+      ],
+      "vap:cost_estimate_unit": "USD",
+      "vap:cost_estimate_amount": 0.15
+    },
+    "vap:effect_op_XzExJOUtmdbYA7SW1WYq_0": {
+      "prov:type": "vap:Effect",
+      "prov:label": "Effect issue_created: applied",
+      "vap:stage": "outcome",
+      "vap:operation_id": "op_XzExJOUtmdbYA7SW1WYq",
+      "vap:side_effect_id": "issue_created",
+      "vap:status": "applied",
+      "vap:resource_uri": "issue://issue-tracker/issues/1000",
+      "vap:source_version": "1"
+    },
+    "vap:evidence_evd_5em0yTu2eRK7EYMUTi2h": {
+      "prov:type": "vap:Evidence",
+      "prov:label": "Evidence owner_matches: pass",
+      "vap:stage": "outcome",
+      "vap:evidence_id": "evd_5em0yTu2eRK7EYMUTi2h",
+      "vap:operation_id": "op_XzExJOUtmdbYA7SW1WYq",
+      "vap:check_id": "owner_matches",
+      "vap:result": "pass",
+      "vap:method": "read_back",
+      "vap:freshness": "fresh",
+      "vap:independence": "same_process",
+      "vap:source": "http.issue_tracker:readback",
+      "vap:observed_at": "2026-12-21T06:45:52.660Z",
+      "vap:source_version": "1",
+      "vap:limitations": [
+        "verifier runs inside the VAP runtime process; this is a distinct read of persisted state, not organizational or cryptographic independence",
+        "destination reads are eventually consistent"
+      ]
+    },
+    "vap:receipt_op_XzExJOUtmdbYA7SW1WYq": {
+      "prov:type": "vap:Receipt",
+      "prov:label": "Receipt issues.create: verified",
+      "vap:stage": "outcome",
+      "vap:operation_id": "op_XzExJOUtmdbYA7SW1WYq",
+      "vap:action_id": "issues.create",
+      "vap:outcome": "verified",
+      "vap:execution_status": "completed",
+      "vap:verification_status": "passed",
+      "vap:recovery_status": "none",
+      "vap:unresolved": false,
+      "vap:retry_disposition": "do_not_retry",
+      "vap:unverified_effects_count": 0,
+      "vap:generated_at": "2026-12-21T06:45:52.894Z",
+      "vap:cost_unit": "USD",
+      "vap:cost_reserved": 0.15,
+      "vap:cost_actual": 0.15,
+      "vap:cost_settled": true
+    },
+    "vap:outcome_tsk_hH8dCbEumqh9AMrRyUY7": {
+      "prov:type": "vap:TaskOutcome",
+      "prov:label": "Task Outcome: verified complete",
+      "vap:stage": "outcome",
+      "vap:task_id": "tsk_hH8dCbEumqh9AMrRyUY7",
+      "vap:contract_revision": 1,
+      "vap:verified_complete": true,
+      "vap:reasons": [],
+      "vap:unresolved_operations": [],
+      "vap:evaluated_at": "2026-12-21T06:45:52.899Z"
+    }
+  },
+  "activity": {
+    "vap:act_prepare_pln_NBk4vZoUNYG4O6I7W0vZ": {
+      "prov:type": "vap:PlanPrepare",
+      "prov:label": "Prepare issues.create",
+      "prov:startTime": "2026-12-21T06:45:52.464Z",
+      "prov:endTime": "2026-12-21T06:45:52.464Z",
+      "vap:stage": "plan",
+      "vap:plan_id": "pln_NBk4vZoUNYG4O6I7W0vZ",
+      "vap:action_id": "issues.create"
+    },
+    "vap:act_gate_pln_NBk4vZoUNYG4O6I7W0vZ": {
+      "prov:type": "vap:DecisionGate",
+      "prov:label": "Gate: preauthorized (issues.create)",
+      "prov:startTime": "2026-12-21T06:45:52.464Z",
+      "prov:endTime": "2026-12-21T06:45:52.464Z",
+      "vap:stage": "gate",
+      "vap:plan_id": "pln_NBk4vZoUNYG4O6I7W0vZ",
+      "vap:action_id": "issues.create",
+      "vap:approval_required": false,
+      "vap:gate_result": "preauthorized",
+      "vap:plan_status": "prepared"
+    },
+    "vap:act_dispatch_op_XzExJOUtmdbYA7SW1WYq_a1": {
+      "prov:type": "vap:Dispatch",
+      "prov:label": "Dispatch issues.create #1 (unknown)",
+      "prov:startTime": "2026-12-21T06:45:52.560Z",
+      "vap:stage": "execution",
+      "vap:operation_id": "op_XzExJOUtmdbYA7SW1WYq",
+      "vap:plan_id": "pln_NBk4vZoUNYG4O6I7W0vZ",
+      "vap:action_id": "issues.create",
+      "vap:attempt": 1,
+      "vap:operations_used_at_step": 1,
+      "prov:endTime": "2026-12-21T06:45:52.586Z",
+      "vap:submission": "maybe_submitted",
+      "vap:outcome": "unknown",
+      "vap:cost_unit": "USD",
+      "vap:cost_reserved_at_step": 0,
+      "vap:cost_spent_at_step": 0.15,
+      "vap:op_cost_reserved": 0.15,
+      "vap:op_cost_actual": 0.15,
+      "vap:op_cost_settled": true
+    },
+    "vap:act_reconcile_op_XzExJOUtmdbYA7SW1WYq_1": {
+      "prov:type": "vap:Reconciliation",
+      "prov:label": "Reconcile issues.create: found_applied",
+      "prov:startTime": "2026-12-21T06:45:52.624Z",
+      "prov:endTime": "2026-12-21T06:45:52.624Z",
+      "vap:stage": "execution",
+      "vap:operation_id": "op_XzExJOUtmdbYA7SW1WYq",
+      "vap:resolution": "found_applied",
+      "vap:actor": "demo-agent"
+    },
+    "vap:act_verify_op_XzExJOUtmdbYA7SW1WYq": {
+      "prov:type": "vap:Verification",
+      "prov:label": "Verify issues.create: passed",
+      "prov:startTime": "2026-12-21T06:45:52.649Z",
+      "prov:endTime": "2026-12-21T06:45:52.667Z",
+      "vap:stage": "outcome",
+      "vap:operation_id": "op_XzExJOUtmdbYA7SW1WYq",
+      "vap:verification_status": "passed",
+      "vap:evidence_count": 1
+    },
+    "vap:act_denied_act_KmapiiaJq8DQWd0225zn": {
+      "prov:type": "vap:DeniedRequest",
+      "prov:label": "Denied observe: target_out_of_scope",
+      "prov:startTime": "2026-12-21T06:45:52.431Z",
+      "prov:endTime": "2026-12-21T06:45:52.431Z",
+      "vap:stage": "denied",
+      "vap:activity_id": "act_KmapiiaJq8DQWd0225zn",
+      "vap:method": "observe",
+      "vap:principal": "demo-agent",
+      "vap:result": "denied",
+      "vap:flagged": false,
+      "vap:error_code": "FORBIDDEN",
+      "vap:denial_reason": "target_out_of_scope",
+      "vap:resources": [
+        "issue://other-tracker/issues/1"
+      ],
+      "vap:detail": "resource is outside the task scope or grant"
+    }
+  },
+  "wasGeneratedBy": {
+    "_:wgb8": {
+      "prov:entity": "vap:plan_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:activity": "vap:act_prepare_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:time": "2026-12-21T06:45:52.464Z"
+    },
+    "_:wgb20": {
+      "prov:entity": "vap:effect_op_XzExJOUtmdbYA7SW1WYq_0",
+      "prov:activity": "vap:act_reconcile_op_XzExJOUtmdbYA7SW1WYq_1",
+      "prov:time": "2026-12-21T06:45:52.626Z"
+    },
+    "_:wgb25": {
+      "prov:entity": "vap:evidence_evd_5em0yTu2eRK7EYMUTi2h",
+      "prov:activity": "vap:act_verify_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:time": "2026-12-21T06:45:52.660Z"
+    },
+    "_:wgb27": {
+      "prov:entity": "vap:receipt_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:activity": "vap:act_verify_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:time": "2026-12-21T06:45:52.894Z"
+    }
+  },
+  "used": {
+    "_:u6": {
+      "prov:activity": "vap:act_prepare_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:entity": "vap:task_tsk_hH8dCbEumqh9AMrRyUY7_r1",
+      "prov:time": "2026-12-21T06:45:52.464Z"
+    },
+    "_:u7": {
+      "prov:activity": "vap:act_prepare_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:entity": "vap:grant_grt_wStiYtaNYZgMAdHybSZu",
+      "prov:time": "2026-12-21T06:45:52.464Z"
+    },
+    "_:u11": {
+      "prov:activity": "vap:act_gate_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:entity": "vap:plan_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:time": "2026-12-21T06:45:52.464Z"
+    },
+    "_:u12": {
+      "prov:activity": "vap:act_gate_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:entity": "vap:grant_grt_wStiYtaNYZgMAdHybSZu",
+      "prov:time": "2026-12-21T06:45:52.464Z"
+    },
+    "_:u14": {
+      "prov:activity": "vap:act_dispatch_op_XzExJOUtmdbYA7SW1WYq_a1",
+      "prov:entity": "vap:plan_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:time": "2026-12-21T06:45:52.560Z"
+    },
+    "_:u17": {
+      "prov:activity": "vap:act_reconcile_op_XzExJOUtmdbYA7SW1WYq_1",
+      "prov:entity": "vap:plan_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:time": "2026-12-21T06:45:52.624Z"
+    },
+    "_:u22": {
+      "prov:activity": "vap:act_verify_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:entity": "vap:effect_op_XzExJOUtmdbYA7SW1WYq_0",
+      "prov:time": "2026-12-21T06:45:52.649Z"
+    },
+    "_:u36": {
+      "prov:activity": "vap:act_denied_act_KmapiiaJq8DQWd0225zn",
+      "prov:entity": "vap:task_tsk_hH8dCbEumqh9AMrRyUY7_r1",
+      "prov:time": "2026-12-21T06:45:52.431Z"
+    },
+    "_:u37": {
+      "prov:activity": "vap:act_denied_act_KmapiiaJq8DQWd0225zn",
+      "prov:entity": "vap:grant_grt_wStiYtaNYZgMAdHybSZu",
+      "prov:time": "2026-12-21T06:45:52.431Z"
+    }
+  },
+  "wasAssociatedWith": {
+    "_:waw9": {
+      "prov:activity": "vap:act_prepare_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:agent": "vap:agent_demo-agent",
+      "prov:role": "requester"
+    },
+    "_:waw10": {
+      "prov:activity": "vap:act_prepare_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:agent": "vap:deployment_test",
+      "prov:role": "coordinator"
+    },
+    "_:waw13": {
+      "prov:activity": "vap:act_gate_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:agent": "vap:deployment_test",
+      "prov:role": "policy_engine"
+    },
+    "_:waw15": {
+      "prov:activity": "vap:act_dispatch_op_XzExJOUtmdbYA7SW1WYq_a1",
+      "prov:agent": "vap:deployment_test",
+      "prov:role": "executor"
+    },
+    "_:waw16": {
+      "prov:activity": "vap:act_dispatch_op_XzExJOUtmdbYA7SW1WYq_a1",
+      "prov:agent": "vap:destination_http.issue_tracker",
+      "prov:role": "destination"
+    },
+    "_:waw18": {
+      "prov:activity": "vap:act_reconcile_op_XzExJOUtmdbYA7SW1WYq_1",
+      "prov:agent": "vap:deployment_test",
+      "prov:role": "reconciler"
+    },
+    "_:waw19": {
+      "prov:activity": "vap:act_reconcile_op_XzExJOUtmdbYA7SW1WYq_1",
+      "prov:agent": "vap:destination_http.issue_tracker",
+      "prov:role": "destination"
+    },
+    "_:waw23": {
+      "prov:activity": "vap:act_verify_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:agent": "vap:deployment_test",
+      "prov:role": "verifier"
+    },
+    "_:waw24": {
+      "prov:activity": "vap:act_verify_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:agent": "vap:destination_http.issue_tracker",
+      "prov:role": "state_source"
+    },
+    "_:waw34": {
+      "prov:activity": "vap:act_denied_act_KmapiiaJq8DQWd0225zn",
+      "prov:agent": "vap:agent_demo-agent",
+      "prov:role": "requester"
+    },
+    "_:waw35": {
+      "prov:activity": "vap:act_denied_act_KmapiiaJq8DQWd0225zn",
+      "prov:agent": "vap:deployment_test",
+      "prov:role": "policy_engine"
+    }
+  },
+  "wasAttributedTo": {
+    "_:wat1": {
+      "prov:entity": "vap:grant_grt_wStiYtaNYZgMAdHybSZu",
+      "prov:agent": "vap:person_demo-operator"
+    },
+    "_:wat3": {
+      "prov:entity": "vap:task_tsk_hH8dCbEumqh9AMrRyUY7_r1",
+      "prov:agent": "vap:agent_demo-agent"
+    },
+    "_:wat5": {
+      "prov:entity": "vap:plan_pln_NBk4vZoUNYG4O6I7W0vZ",
+      "prov:agent": "vap:agent_demo-agent"
+    },
+    "_:wat21": {
+      "prov:entity": "vap:effect_op_XzExJOUtmdbYA7SW1WYq_0",
+      "prov:agent": "vap:destination_http.issue_tracker"
+    },
+    "_:wat26": {
+      "prov:entity": "vap:evidence_evd_5em0yTu2eRK7EYMUTi2h",
+      "prov:agent": "vap:deployment_test"
+    },
+    "_:wat28": {
+      "prov:entity": "vap:receipt_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:agent": "vap:deployment_test"
+    },
+    "_:wat31": {
+      "prov:entity": "vap:outcome_tsk_hH8dCbEumqh9AMrRyUY7",
+      "prov:agent": "vap:deployment_test"
+    }
+  },
+  "actedOnBehalfOf": {
+    "_:aob2": {
+      "prov:delegate": "vap:agent_demo-agent",
+      "prov:responsible": "vap:person_demo-operator",
+      "vap:grant_id": "grt_wStiYtaNYZgMAdHybSZu"
+    }
+  },
+  "wasDerivedFrom": {
+    "_:wdf4": {
+      "prov:generatedEntity": "vap:task_tsk_hH8dCbEumqh9AMrRyUY7_r1",
+      "prov:usedEntity": "vap:grant_grt_wStiYtaNYZgMAdHybSZu"
+    },
+    "_:wdf29": {
+      "prov:generatedEntity": "vap:receipt_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:usedEntity": "vap:effect_op_XzExJOUtmdbYA7SW1WYq_0"
+    },
+    "_:wdf30": {
+      "prov:generatedEntity": "vap:receipt_op_XzExJOUtmdbYA7SW1WYq",
+      "prov:usedEntity": "vap:evidence_evd_5em0yTu2eRK7EYMUTi2h"
+    },
+    "_:wdf32": {
+      "prov:generatedEntity": "vap:outcome_tsk_hH8dCbEumqh9AMrRyUY7",
+      "prov:usedEntity": "vap:task_tsk_hH8dCbEumqh9AMrRyUY7_r1"
+    },
+    "_:wdf33": {
+      "prov:generatedEntity": "vap:outcome_tsk_hH8dCbEumqh9AMrRyUY7",
+      "prov:usedEntity": "vap:receipt_op_XzExJOUtmdbYA7SW1WYq"
+    }
+  }
+}
