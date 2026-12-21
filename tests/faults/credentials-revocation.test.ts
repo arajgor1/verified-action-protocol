@@ -44,6 +44,13 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
 
     let receiverRef: Harness | null = null;
     receiver = await startHarness({
+      mutateConfig: (cfg) => {
+        for (const a of cfg.http_adapters) {
+          for (const act of a.actions) {
+            if (act.id === "issues.create") act.cost = { unit: "usd", per_call: 1, per_item: 0 };
+          }
+        }
+      },
       coordinator: {
         deploymentId: "receiver-fault",
         credentials: {
@@ -117,12 +124,12 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
     // Revoke the credential on Issuer BEFORE draining the worker outbox
     await issuer.operator.revokeGrant(g.id);
 
-    // Count issues before dispatch
-    const beforeIssues = (await (await fetch(`${receiver.fixture.url}/issues`)).json()) as { issues: unknown[] };
+    // Count writes before dispatch
+    const before = (await receiver.control("/stats")) as { writes: number };
     await receiver.drain();
-    const afterIssues = (await (await fetch(`${receiver.fixture.url}/issues`)).json()) as { issues: unknown[] };
+    const after = (await receiver.control("/stats")) as { writes: number };
 
-    assert.equal(afterIssues.issues.length, beforeIssues.issues.length, "revoked credential must never call destination");
+    assert.equal(after.writes, before.writes, "revoked credential must never call destination");
     const op = await receiver.agent.getOperation(operation.id);
     assert.equal(op.execution_status, "failed");
     assert.equal(op.error?.code, "CREDENTIAL_REVOKED");
@@ -194,10 +201,10 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
     const { operation } = await receiver.agent.execute(plan.id, key("outage"));
 
     failStatus = true;
-    const beforeIssues = (await (await fetch(`${receiver.fixture.url}/issues`)).json()) as { issues: unknown[] };
+    const before = (await receiver.control("/stats")) as { writes: number };
     await receiver.drain();
-    const afterIssues = (await (await fetch(`${receiver.fixture.url}/issues`)).json()) as { issues: unknown[] };
-    assert.equal(afterIssues.issues.length, beforeIssues.issues.length, "status outage must fail closed before destination call");
+    const after = (await receiver.control("/stats")) as { writes: number };
+    assert.equal(after.writes, before.writes, "status outage must fail closed before destination call");
 
     const op = await receiver.agent.getOperation(operation.id);
     assert.equal(op.execution_status, "failed");
