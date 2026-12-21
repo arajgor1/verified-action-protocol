@@ -67,6 +67,9 @@ export function decodeJwsParts(token: string, maxBytes = 524_288): DecodedJwsPar
   const header = decodeBase64UrlJson(headerSeg, "header");
   const payload = decodeBase64UrlJson(payloadSeg, "payload");
   const signature = Buffer.from(sigSeg, "base64url");
+  if (signature.toString("base64url") !== sigSeg) {
+    throw new VapError("CREDENTIAL_INVALID", "JWS signature is not canonical base64url");
+  }
   return {
     header,
     payload,

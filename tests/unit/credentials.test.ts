@@ -139,8 +139,8 @@ describe("Ed25519 keys, RFC 7638 thumbprints and strict JWS verification", () =>
     const badPay = `${hdrSeg}.${b64u({ hello: "tampered" })}.${sigSeg}`;
     await assert.rejects(() => verifyJws(badPay, "vap-grant+jwt", resolve), (e: unknown) => e instanceof VapError && e.code === "CREDENTIAL_INVALID");
 
-    // Tampered signature (flip last char)
-    const flipped = sigSeg.slice(0, -1) + (sigSeg.endsWith("A") ? "B" : "A");
+    // Tampered signature (flip first char so a signature byte definitely changes)
+    const flipped = (sigSeg.startsWith("A") ? "B" : "A") + sigSeg.slice(1);
     await assert.rejects(() => verifyJws(`${hdrSeg}.${paySeg}.${flipped}`, "vap-grant+jwt", resolve), (e: unknown) => e instanceof VapError && e.code === "CREDENTIAL_INVALID");
 
     // Unknown kid
