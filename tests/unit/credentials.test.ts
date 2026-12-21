@@ -420,14 +420,15 @@ describe("Credential chain verification, delegation rules, revocation and signed
     );
 
     // Expired credential rejected (past 30s tolerance)
+    const expiredNow = childClaims.exp + 31;
     await assert.rejects(
       () =>
         verifyCredentialChain([rootJws, childJws], {
           trustedIssuers: trusted,
           expectedAudience: RECEIVER,
-          nowSec: childClaims.exp + 31,
+          nowSec: expiredNow,
           resolveJwks: async (iss) => jwksMap.get(iss)!,
-          resolveStatusList: async (iss) => statusMap.get(iss)!,
+          resolveStatusList: async (iss) => makeStatus(iss, iss === ISSUER_A ? keyA : keyB, [], expiredNow),
         }),
       (e: unknown) => e instanceof VapError && e.code === "CREDENTIAL_INVALID",
     );
