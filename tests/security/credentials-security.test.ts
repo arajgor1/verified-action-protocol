@@ -134,7 +134,12 @@ describe("ADR 0009 security: trust-cap clamping, replay resistance, signature st
   });
 
   test("replay to wrong audience, replay by wrong subject, and signature stripping are rejected", async () => {
-    const g = await issuer.grant({ principal: AGENT.id, allowed_actions: ["issues.update_owner"], risk_ceiling: 1 });
+    const g = await issuer.grant({
+      principal: AGENT.id,
+      allowed_actions: ["issues.update_owner"],
+      preauthorized_actions: ["issues.update_owner"],
+      risk_ceiling: 1,
+    });
     const minted = await issuer.operator.mintCredential(g.id, { audience: receiverB.apiUrl });
 
     // Wrong audience (presenting Receiver B's credential to Receiver C)
