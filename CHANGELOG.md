@@ -41,6 +41,19 @@ All notable changes are recorded here. The protocol is experimental until 1.0.
     credential chain digests, and `vap credential verify` / `vap receipt verify` CLI commands.
 - **Tests**: full unit, conformance, fault and security coverage for ADR 0009 and ADR 0010.
 
+### Changed after review
+- Accepting or delegating a credential requires the local `agent` role.
+- A cost cap refuses actions that charge per item but cannot bound their item count before dispatch.
+- Cost spent by purged operations is kept in `cost_ledger` (migration 0004), so retention never
+  refills a budget.
+- An unreachable issuer status list delays dispatch (retried with backoff) instead of failing the
+  operation; revocation, expiry and an untrusted issuer still fail it.
+- Status checks fetch a rotated issuer key; an issuer refuses to publish a revocation list longer
+  than 10,000 entries instead of truncating it.
+- `vap credential verify` takes one JWKS per issuer (`--jwks <issuer>=<file|url>,...`).
+- The public status list is cached for up to 5 s; rate-limited requests are summarised in the
+  activity record (one row per principal per minute).
+
 ## 0.1.0-rc.1 (experimental)
 
 ### Added

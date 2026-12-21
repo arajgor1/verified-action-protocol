@@ -23,7 +23,7 @@ substitutions:
   _DRYRUN_IMAGE_DST: ""
   _GITHUB_SECRET: ""
   _NPM_SECRET: ""
-  _VERSION: 0.1.0-rc.1
+  _VERSION: 0.2.0-rc.1
   _EXPECTED_DIGEST: sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849
   _NODE: node:24.21.0-bookworm@sha256:3d27e5c11e5786e309ec3e03f93ae536eb36e6e5eb3714d5eb3300a36157add0
   _GCLOUD: gcr.io/google.com/cloudsdktool/google-cloud-cli:563.0.0-slim@sha256:fa5e64b16a2ec1679c7c08a69b3ca8a588d3b042b602b69667f4d30eb49f2bcf
@@ -39,7 +39,8 @@ options:
     - TAG=v${_VERSION}
     - REPO=${_GITHUB_REPO}
     - SCOPE=@verified-action-protocol
-    - PKGS=protocol core store-postgres adapters sdk
+    # Dependency order: each package is published after the packages it depends on.
+    - PKGS=protocol credentials core store-postgres adapters sdk
 
 timeout: 2400s
 tags: ["vap", "vap-publish", "run-${_RUN_ID}"]
@@ -57,10 +58,10 @@ steps:
         # Release assets: the npm tarballs, the schema bundle and the sanitized public reports of the
         # runtime image and source. Nothing of the worker-browser image.
         PUBLIC="public-sbom-runtime.cdx.json public-sbom-source-workspaces.cdx.json public-scan-runtime.txt public-vulns-all-runtime.json public-licenses.json"
-        gcloud storage cp "${_PACKAGES}/SHA256SUMS" "${_PACKAGES}/verified-action-protocol-*-$$VERSION.tgz" "${_PACKAGES}/vap-schemas-0.1.tar.gz" $$(for f in $$PUBLIC; do echo "${_PACKAGES}/$$f"; done) assets/ >/dev/null
+        gcloud storage cp "${_PACKAGES}/SHA256SUMS" "${_PACKAGES}/verified-action-protocol-*-$$VERSION.tgz" "${_PACKAGES}/vap-schemas-0.2.tar.gz" $$(for f in $$PUBLIC; do echo "${_PACKAGES}/$$f"; done) assets/ >/dev/null
         cd assets
-        grep -E ' (verified-action-protocol-[a-z-]+-[0-9a-z.-]+\.tgz|vap-schemas-0\.1\.tar\.gz|public-(sbom-runtime\.cdx|sbom-source-workspaces\.cdx|vulns-all-runtime|licenses)\.json|public-scan-runtime\.txt)$' SHA256SUMS > RELEASE-SHA256SUMS
-        test "$$(wc -l < RELEASE-SHA256SUMS)" = 11
+        grep -E ' (verified-action-protocol-[a-z-]+-[0-9a-z.-]+\.tgz|vap-schemas-0\.2\.tar\.gz|public-(sbom-runtime\.cdx|sbom-source-workspaces\.cdx|vulns-all-runtime|licenses)\.json|public-scan-runtime\.txt)$' SHA256SUMS > RELEASE-SHA256SUMS
+        test "$$(wc -l < RELEASE-SHA256SUMS)" = 12
         sha256sum -c RELEASE-SHA256SUMS | tee ../reports/asset-checksums.txt
         rm SHA256SUMS
         cd ..

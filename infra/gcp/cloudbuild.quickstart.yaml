@@ -34,8 +34,8 @@ steps:
         mkdir -p reports tarballs
         if [ -z "${_PACKAGES}" ]; then echo "mode: public (npm registry and published image)" | tee reports/mode.txt; exit 0; fi
         echo "mode: prepublication (release tarballs and release image by digest)" | tee reports/mode.txt
-        gcloud storage cp "${_PACKAGES}/SHA256SUMS" "${_PACKAGES}/verified-action-protocol-*-0.1.0-rc.1.tgz" tarballs/ >/dev/null
-        cd tarballs && grep -E ' verified-action-protocol-[a-z-]+-0\.1\.0-rc\.1\.tgz$' SHA256SUMS | sha256sum -c - | tee ../reports/package-checksums.txt
+        gcloud storage cp "${_PACKAGES}/SHA256SUMS" "${_PACKAGES}/verified-action-protocol-*-0.2.0-rc.1.tgz" tarballs/ >/dev/null
+        cd tarballs && grep -E ' verified-action-protocol-[a-z-]+-0\.2\.0-rc\.1\.tgz$' SHA256SUMS | sha256sum -c - | tee ../reports/package-checksums.txt
 
   - id: try-vap
     name: ${_DOCKER}
@@ -76,7 +76,7 @@ steps:
         if [ -n "${_PACKAGES}" ]; then
           # Same container and example; the SDK comes from the release tarballs instead of npm.
           printf '%s\n' 'services:' '  connect:' '    volumes:' '      - /workspace/tarballs:/tarballs:ro' \
-            '    command: ["sh", "-c", "cp -r /src/. /tmp/app && cd /tmp/app && npm install --no-audit --no-fund --loglevel=error /tarballs/verified-action-protocol-protocol-0.1.0-rc.1.tgz /tarballs/verified-action-protocol-core-0.1.0-rc.1.tgz /tarballs/verified-action-protocol-sdk-0.1.0-rc.1.tgz && npm ls --all @verified-action-protocol/sdk && node index.mjs"]' > /workspace/connect-prepublication.yaml
+            '    command: ["sh", "-c", "cp -r /src/. /tmp/app && cd /tmp/app && npm install --no-audit --no-fund --loglevel=error /tarballs/verified-action-protocol-protocol-0.2.0-rc.1.tgz /tarballs/verified-action-protocol-credentials-0.2.0-rc.1.tgz /tarballs/verified-action-protocol-core-0.2.0-rc.1.tgz /tarballs/verified-action-protocol-sdk-0.2.0-rc.1.tgz && npm ls --all @verified-action-protocol/sdk && node index.mjs"]' > /workspace/connect-prepublication.yaml
           F="$$F -f /workspace/connect-prepublication.yaml"
         fi
         docker compose $$F run --rm connect | tee reports/connect-output.txt

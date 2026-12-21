@@ -70,10 +70,10 @@ steps:
         mkdir -p reports/packages
         npm sbom --sbom-format cyclonedx --omit dev > reports/sbom-source-workspaces.cdx.json
         node scripts/license-inventory.mjs > reports/licenses.json
-        for p in packages/protocol packages/core packages/sdk packages/store-postgres packages/adapters; do (cd "$$p" && npm pack --pack-destination /workspace/reports/packages >/dev/null); done
-        tar -czf reports/vap-schemas-0.1.tar.gz -C packages/protocol schemas examples
+        for p in packages/protocol packages/credentials packages/core packages/sdk packages/store-postgres packages/adapters; do (cd "$$p" && npm pack --pack-destination /workspace/reports/packages >/dev/null); done
+        tar -czf reports/vap-schemas-0.2.tar.gz -C packages/protocol schemas examples
         # Packaging outputs: secret classes and owner identifiers in every file of every package.
-        for t in reports/packages/*.tgz reports/vap-schemas-0.1.tar.gz; do node scripts/release-hygiene.mjs --content "$$t"; done
+        for t in reports/packages/*.tgz reports/vap-schemas-0.2.tar.gz; do node scripts/release-hygiene.mjs --content "$$t"; done
 
   # The exact tarballs above, installed into an empty consumer project with its own HOME and npm
   # cache: no Playwright or browser binaries by default, the documented SDK example runs, and the
