@@ -35,7 +35,7 @@ export interface LineageOperationBundle {
 
 export interface TaskLineageInput {
   deploymentId: string;
-  digestKey: string | Buffer;
+  digestKey: string | Uint8Array;
   generatedAt: string;
   grant: Grant;
   task: Task;
