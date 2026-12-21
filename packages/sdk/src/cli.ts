@@ -294,7 +294,7 @@ async function credentialVerify(flags: Record<string, string | true>): Promise<v
   const subject = typeof flags.subject === "string" ? flags.subject : undefined;
   const statusSrc = typeof flags.status === "string" ? flags.status : undefined;
   if (!chainSrc || !jwksSrc || !audience) {
-    throw new Error("usage: vap credential verify --chain <file|jws,...> --jwks <file|url> --audience <url> [--subject <principal>] [--status <file|url>]");
+    throw new Error("usage: vap credential verify --chain <file|jws,...> --jwks <file|url>|<issuer>=<file|url>,... --audience <url> [--subject <principal>] [--status <file|url>]");
   }
   let chain: string[];
   if (existsSync(chainSrc)) {
@@ -311,28 +311,54 @@ async function credentialVerify(flags: Record<string, string | true>): Promise<v
   } else {
     chain = chainSrc.split(",").map((s) => s.trim()).filter(Boolean);
   }
-  const jwks = await loadJsonOrUrl<JwksDocument>(jwksSrc);
-  const issuers = new Map<string, TrustedIssuerConfig>();
+  const chainIssuers = new Set<string>();
   for (const token of chain) {
     const iss = String(decodeJwsParts(token).payload.iss ?? "");
     if (!iss) throw new Error("credential link missing iss");
-    const norm = normalizeIssuerUrl(iss);
-    if (!issuers.has(norm)) {
-      issuers.set(norm, {
-        issuer: norm,
-        cap: {
-          max_risk_ceiling: 3,
-          allowed_actions: ["*"],
-          allowed_targets: ["issue://*", "cli://*", "workspace://*", "http://*", "https://*", "browser://*"],
-        },
-      });
+    chainIssuers.add(normalizeIssuerUrl(iss));
+  }
+  // Trust comes from the caller, never from the chain: each issuer the caller names gets its own
+  // JWKS. A single source is accepted only for a single-issuer chain.
+  const jwksSources = new Map<string, string>();
+  const entries = jwksSrc.split(",").map((s) => s.trim()).filter(Boolean);
+  const pair = (e: string): [string, string] | null => {
+    const m = /^(https?:\/\/[^=\s]+)=(.+)$/i.exec(e);
+    return m ? [normalizeIssuerUrl(m[1]), m[2]] : null;
+  };
+  if (entries.length === 1 && !pair(entries[0])) {
+    if (chainIssuers.size !== 1) {
+      throw new Error(`the chain has links from ${chainIssuers.size} issuers; give one JWKS per issuer: --jwks <issuer>=<file|url>,<issuer>=<file|url>`);
     }
+    jwksSources.set([...chainIssuers][0], entries[0]);
+  } else {
+    for (const e of entries) {
+      const p = pair(e);
+      if (!p) throw new Error(`--jwks entry ${JSON.stringify(e)} must be <issuer>=<file|url> when several are given`);
+      jwksSources.set(p[0], p[1]);
+    }
+  }
+  const jwksByIssuer = new Map<string, JwksDocument>();
+  const issuers = new Map<string, TrustedIssuerConfig>();
+  for (const [iss, src] of jwksSources) {
+    jwksByIssuer.set(iss, await loadJsonOrUrl<JwksDocument>(src));
+    issuers.set(iss, {
+      issuer: iss,
+      cap: {
+        max_risk_ceiling: 3,
+        allowed_actions: ["*"],
+        allowed_targets: ["issue://*", "cli://*", "workspace://*", "http://*", "https://*", "browser://*"],
+      },
+    });
   }
   const verified = await verifyCredentialChain(chain, {
     trustedIssuers: issuers,
     expectedAudience: audience,
     expectedSubject: subject,
-    resolveJwks: async () => jwks,
+    resolveJwks: async (iss) => {
+      const doc = jwksByIssuer.get(normalizeIssuerUrl(iss));
+      if (!doc) throw new Error(`no JWKS given for issuer ${iss}`);
+      return doc;
+    },
     resolveStatusList: async (_iss, statusUrl) => {
       if (statusSrc) return loadTextOrUrl(statusSrc);
       return loadTextOrUrl(statusUrl);
@@ -426,7 +452,7 @@ async function main(): Promise<void> {
     await cloudBuild("infra/gcp/cloudbuild.release.yaml", { _RUN_ID: runId(), _COMMIT_SHA: commit }, await sourceArchive(commit, true));
     return;
   }
-  out("usage: vap doctor [--remote] | task inspect <id> | operation inspect <id> [--evidence] [--events] | lineage export --task <id> [--format prov|mermaid] [--html <file>] [--signed] | credential verify --chain <file|jws> --jwks <file|url> --audience <url> | receipt verify --receipt <file> --jwks <file|url> | cloud demo | cloud test --suite <s> --commit <sha> | cloud deploy --environment staging --image <digest> | cloud cleanup --run <id> | release check --commit <sha>");
+  out("usage: vap doctor [--remote] | task inspect <id> | operation inspect <id> [--evidence] [--events] | lineage export --task <id> [--format prov|mermaid] [--html <file>] [--signed] | credential verify --chain <file|jws> --jwks <file|url>|<issuer>=<file|url>,... --audience <url> | receipt verify --receipt <file> --jwks <file|url> | cloud demo | cloud test --suite <s> --commit <sha> | cloud deploy --environment staging --image <digest> | cloud cleanup --run <id> | release check --commit <sha>");
   process.exitCode = 2;
 }
 

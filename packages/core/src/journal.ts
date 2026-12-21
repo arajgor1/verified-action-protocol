@@ -143,7 +143,8 @@ export interface JournalTx {
   getIssuedCredential(jti: string): Promise<IssuedCredentialRow | null>;
   listIssuedCredentials(grantId?: string): Promise<IssuedCredentialRow[]>;
   revokeIssuedCredential(jti: string, at: string): Promise<boolean>;
-  listActiveRevokedCredentials(nowIso: string): Promise<{ jti: string; expires_at: string }[]>;
+  /** Unexpired revoked credentials, at most `limit` rows (callers ask for one more than they accept). */
+  listActiveRevokedCredentials(nowIso: string, limit: number): Promise<{ jti: string; expires_at: string }[]>;
 
   // tasks
   insertTask(task: Task): Promise<void>;

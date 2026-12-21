@@ -2,14 +2,15 @@ import "../../scripts/cloud-guard.ts";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { HttpCredentialResolver } from "@verified-action-protocol/api";
-import { generateEphemeralSigningKey, type SigningKey } from "@verified-action-protocol/credentials";
+import { generateEphemeralSigningKey, type PublicJwk, type SigningKey } from "@verified-action-protocol/credentials";
 import { VapError } from "@verified-action-protocol/protocol";
-import { AGENT, AGENT2, key, OPERATOR, ownerCheck, startHarness, type Harness } from "../helpers/harness.ts";
+import { AGENT, AGENT2, key, OPERATOR, ownerCheck, sleep, startHarness, type Harness } from "../helpers/harness.ts";
 
 describe("ADR 0009 fault tests: revocation and unreachable status list fail closed", () => {
   let issuer: Harness;
   let receiver: Harness;
   let issuerKey: SigningKey;
+  let issuerRetired: PublicJwk[] = [];
   let receiverKey: SigningKey;
   let resolver: HttpCredentialResolver;
   let failStatus = false;
@@ -35,7 +36,13 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
           get issuerUrl() {
             return issuerRef?.apiUrl ?? "http://127.0.0.1:1";
           },
-          signingKey: issuerKey,
+          // Getters so the last test can rotate the issuer's key while it runs.
+          get signingKey() {
+            return issuerKey;
+          },
+          get retiredPublicKeys() {
+            return issuerRetired;
+          },
           resolver,
         },
       },
@@ -164,7 +171,7 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
     );
   });
 
-  test("unreachable status list fails closed with CREDENTIAL_STATUS_UNAVAILABLE at accept and at dispatch", async () => {
+  test("unreachable status list fails closed at accept and defers dispatch until the list is reachable again", async () => {
     failStatus = false;
     const g = await issuer.grant({
       principal: AGENT.id,
@@ -204,9 +211,54 @@ describe("ADR 0009 fault tests: revocation and unreachable status list fail clos
     const after = (await receiver.control("/stats")) as { writes: number };
     assert.equal(after.writes, before.writes, "status outage must fail closed before destination call");
 
-    const op = await receiver.agent.getOperation(operation.id);
-    assert.equal(op.execution_status, "failed");
-    assert.equal(op.error?.code, "CREDENTIAL_STATUS_UNAVAILABLE");
+    let op = await receiver.agent.getOperation(operation.id);
+    assert.equal(op.execution_status, "queued", "an unreachable status list defers dispatch; it is not a revocation");
+
+    // The list is reachable again: the deferred dispatch is retried and writes exactly once.
     failStatus = false;
+    await sleep(2_500);
+    await receiver.drain();
+    op = await receiver.agent.getOperation(operation.id);
+    assert.equal(op.execution_status, "completed");
+    const final = (await receiver.control("/stats")) as { writes: number };
+    assert.equal(final.writes, before.writes + 1, "the deferred operation reaches the destination once");
+  });
+
+  test("after the issuer rotates its key, dispatch fetches the new key instead of failing on a cached JWKS", async () => {
+    failStatus = false;
+    const g = await issuer.grant({
+      principal: AGENT.id,
+      allowed_actions: ["issues.create"],
+      allowed_targets: ["issue://issue-tracker/*"],
+      risk_ceiling: 2,
+      preauthorized_actions: ["issues.create"],
+    });
+    const minted = await issuer.operator.mintCredential(g.id, { audience: receiver.apiUrl });
+    const accepted = await receiver.agent.acceptCredential(minted.chain);
+    const task = await receiver.agent.openTask({
+      goal: "Issuer key rotation before dispatch",
+      grant_id: accepted.grant.id,
+      scope: { actions: ["issues.create"], resources: ["issue://issue-tracker/*"] },
+      required_checks: [ownerCheck("alice")],
+    });
+    const plan = await receiver.agent.prepare({
+      task_id: task.id,
+      action_id: "issues.create",
+      arguments: { title: "Created after key rotation", owner: "alice" },
+    });
+    const { operation } = await receiver.agent.execute(plan.id, key("rotate"));
+
+    // Rotate: new status lists are signed with a key the receiver's cached JWKS does not have.
+    // The old key stays published as retired, so the already-issued credential remains valid.
+    issuerRetired = [issuerKey.publicJwk];
+    issuerKey = generateEphemeralSigningKey();
+    await sleep(5_200); // past the resolver's 5 s guard against refetching for an unknown kid
+
+    const before = (await receiver.control("/stats")) as { writes: number };
+    await receiver.drain();
+    const op = await receiver.agent.getOperation(operation.id);
+    assert.equal(op.execution_status, "completed", `dispatch must verify the rotated status list (got ${op.execution_status} ${op.error?.code ?? ""})`);
+    const after = (await receiver.control("/stats")) as { writes: number };
+    assert.equal(after.writes, before.writes + 1);
   });
 });

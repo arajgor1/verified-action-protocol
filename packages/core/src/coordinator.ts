@@ -3,6 +3,7 @@ import {
   checkScopeNarrows,
   computeChainDigest,
   computeChainDigestFromTokens,
+  decodeJwsParts,
   DEFAULT_CLOCK_TOLERANCE_SECONDS,
   DEFAULT_CREDENTIAL_TTL_SECONDS,
   DEFAULT_STATUS_TTL_SECONDS,
@@ -76,7 +77,7 @@ import type {
 } from "@verified-action-protocol/protocol";
 import type { Adapter, AdapterContext, AdapterResult, ExecuteContext, LookupResult } from "./adapter.js";
 import type { ArtifactStore } from "./artifacts.js";
-import { costWithinLimit, effectiveCostLimit, estimateActionCost, fromMicros, toMicros } from "./cost.js";
+import { costWithinLimit, effectiveCostLimit, estimateActionCost, fromMicros, toMicros, unboundedPerItemCost } from "./cost.js";
 import type { CloudExecutor } from "./executor.js";
 import type { ActivityFilter, Journal, JournalTx, OutboxItem, StoredOperation, StoredPlan } from "./journal.js";
 import { buildLineageSummary, buildMermaidDiagram, buildProvDocument } from "./lineage.js";
@@ -177,15 +178,19 @@ class RecheckDenied extends Error {
   }
 }
 
+/** Matches the status_list schema's maxItems: a longer list is refused, never truncated. */
+const STATUS_LIST_MAX_ENTRIES = 10_000;
+
 type DispatchStep =
   | { kind: "lost" }
   | { kind: "final"; op: StoredOperation }
   | { kind: "reconcile" }
+  | { kind: "deferred"; reason: string }
   | { kind: "execute"; op: StoredOperation; plan: StoredPlan; attempt: number };
 
 export interface DispatchSummary {
   operation_id: string;
-  result: "claimed_elsewhere" | "claim_lost" | "already_final" | "denied" | "executed" | "reconciled" | "cancelled";
+  result: "claimed_elsewhere" | "claim_lost" | "already_final" | "denied" | "deferred" | "executed" | "reconciled" | "cancelled";
   execution_status?: string;
 }
 
@@ -522,7 +527,14 @@ export class Coordinator {
     const nowMs = this.clock();
     const nowSec = Math.floor(nowMs / 1000);
     const ttl = this.credCfg?.statusTtlSeconds ?? DEFAULT_STATUS_TTL_SECONDS;
-    const rows = await this.tx((tx) => tx.listActiveRevokedCredentials(this.iso(nowMs)));
+    const rows = await this.tx((tx) => tx.listActiveRevokedCredentials(this.iso(nowMs), STATUS_LIST_MAX_ENTRIES + 1));
+    if (rows.length > STATUS_LIST_MAX_ENTRIES) {
+      // A truncated list would silently un-revoke credentials; publish nothing so verifiers fail closed.
+      this.log.error("revocation status list exceeds its maximum size; refusing to publish a truncated list", {
+        max_entries: STATUS_LIST_MAX_ENTRIES,
+      });
+      throw new VapError("UNAVAILABLE", `more than ${STATUS_LIST_MAX_ENTRIES} unexpired credentials are revoked; the status list cannot be published`);
+    }
     return signStatusList(
       {
         iss: issuerUrl,
@@ -565,9 +577,17 @@ export class Coordinator {
         if (e instanceof VapError) throw e;
         throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `unable to verify revocation status for ${normIss}`, { cause: e });
       }
+      // Pass the status list's kid so a key the cached JWKS lacks (after rotation) is refetched.
+      let statusKid = "";
+      try {
+        const kid = decodeJwsParts(statusJws).header.kid;
+        if (typeof kid === "string") statusKid = kid;
+      } catch {
+        // verifyStatusList reports the malformed list below.
+      }
       let jwks: JwksDocument;
       try {
-        jwks = await this.resolveIssuerJwks(normIss, jwksUrl, "");
+        jwks = await this.resolveIssuerJwks(normIss, jwksUrl, statusKid);
       } catch (e) {
         if (e instanceof VapError) throw e;
         throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `unable to fetch JWKS for ${normIss}`, { cause: e });
@@ -697,6 +717,8 @@ export class Coordinator {
    */
   async acceptCredential(caller: Principal, req: CredentialAcceptRequest): Promise<CredentialAcceptResponse> {
     return this.withActivity(caller, "credential.accept", {}, async (act) => {
+      // A credential grants authority to an existing agent; it never confers the agent role.
+      this.requireRole(caller, "agent");
       if (!this.issuerUrl) {
         throw new VapError("CAPABILITY_UNAVAILABLE", "VAP_ISSUER_URL is not configured for accepting credentials");
       }
@@ -755,6 +777,7 @@ export class Coordinator {
    */
   async delegateCredential(caller: Principal, req: CredentialDelegateRequest): Promise<CredentialDelegateResponse> {
     return this.withActivity(caller, "credential.delegate", {}, async () => {
+      this.requireRole(caller, "agent");
       const { signingKey, issuerUrl } = this.requireSigning();
       const nowMs = this.clock();
       const nowSec = Math.floor(nowMs / 1000);
@@ -908,7 +931,7 @@ export class Coordinator {
     return p.id === ownerId || hasRole(p, "operator");
   }
 
-  private requireRole(p: Principal, role: "operator" | "approver"): void {
+  private requireRole(p: Principal, role: "agent" | "operator" | "approver"): void {
     if (!hasRole(p, role)) throw new VapError("FORBIDDEN", `${role} role required`);
   }
 
@@ -1494,6 +1517,12 @@ export class Coordinator {
               details: { denial_reason: "cost_budget_exceeded", unit: costCap.unit, action_unit: costEstimate.unit },
             });
           }
+          const unboundedCost = unboundedPerItemCost(descriptor.cost, descriptor.side_effects);
+          if (unboundedCost.length > 0) {
+            throw new VapError("LIMIT_EXCEEDED", "a cost cap needs a known item count, but this action cannot bound its effects before dispatch", {
+              details: { unbounded_side_effects: unboundedCost, denial_reason: "cost_budget_exceeded", unit: costCap.unit },
+            });
+          }
           if (toMicros(costEstimate.amount) > toMicros(costCap.amount)) {
             throw new VapError("LIMIT_EXCEEDED", `estimated cost ${costEstimate.amount} ${costEstimate.unit} exceeds cost cap ${costCap.amount} ${costCap.unit}`, {
               details: { denial_reason: "cost_budget_exceeded", unit: costCap.unit, estimated: costEstimate.amount, cap: costCap.amount },
@@ -1949,8 +1978,14 @@ export class Coordinator {
     lease.unref?.();
     try {
       let claimed = true;
-      if (item.kind === "dispatch") claimed = (await this.dispatch(item.operation_id, workerId)).result !== "claimed_elsewhere";
-      else if (item.kind === "reconcile") claimed = await this.reconcileAsWorker(item.operation_id, workerId, true);
+      if (item.kind === "dispatch") {
+        const summary = await this.dispatch(item.operation_id, workerId);
+        if (summary.result === "deferred") {
+          await this.tx((tx) => tx.retryOutbox(item.id, Math.min(60_000, 1000 * 2 ** Math.min(item.attempts, 6))));
+          return;
+        }
+        claimed = summary.result !== "claimed_elsewhere";
+      } else if (item.kind === "reconcile") claimed = await this.reconcileAsWorker(item.operation_id, workerId, true);
       else if (item.kind === "verify") await this.verifyInternal(item.operation_id, `worker:${workerId}`, null);
       // Another holder (a worker, or an API reconcile/cancel) has the claim: try again shortly
       // rather than dropping the work item.
@@ -2054,7 +2089,14 @@ export class Coordinator {
           await this.propagateRecovery(tx, op, `worker:${workerId}`);
           return { kind: "final", op };
         }
-        const denial = credentialDenial ?? this.dispatchDenial(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id));
+        const otherDenial = this.dispatchDenial(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id));
+        // An unreachable status list is not a revocation: the operation stays queued and is retried
+        // (ADR 0009, fail closed, retry later) unless something else already rules dispatch out.
+        // Expiry of the plan or of the credential ends the retries.
+        if (credentialDenial?.code === "CREDENTIAL_STATUS_UNAVAILABLE" && !otherDenial) {
+          return { kind: "deferred", reason: credentialDenial.message };
+        }
+        const denial = credentialDenial && credentialDenial.code !== "CREDENTIAL_STATUS_UNAVAILABLE" ? credentialDenial : (otherDenial ?? credentialDenial);
         if (denial) {
           op.execution_status = "failed";
           op.effects = this.notAppliedEffects(descriptor, "dispatch denied before submission");
@@ -2081,6 +2123,10 @@ export class Coordinator {
       });
 
       if (step.kind === "lost") return { operation_id: operationId, result: "claim_lost" };
+      if (step.kind === "deferred") {
+        this.log.warn("dispatch deferred: credential revocation status unavailable", { operation_id: operationId, reason: step.reason });
+        return { operation_id: operationId, result: "deferred", execution_status: "queued" };
+      }
       if (step.kind === "final") {
         return {
           operation_id: operationId,

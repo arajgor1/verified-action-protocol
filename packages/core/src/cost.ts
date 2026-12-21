@@ -1,4 +1,4 @@
-import type { CostEstimateSpec, CostLimit } from "@verified-action-protocol/protocol";
+import type { CostEstimateSpec, CostLimit, SideEffect } from "@verified-action-protocol/protocol";
 
 const SCALE = 1_000_000n;
 const SCALE_NUM = 1_000_000;
@@ -45,6 +45,15 @@ export function estimateActionCost(spec: CostEstimateSpec, itemCount: number | n
   const items = BigInt(itemCount ?? 1);
   const total = toMicros(spec.per_call) + toMicros(spec.per_item) * items;
   return { unit: spec.unit, amount: fromMicros(total) };
+}
+
+/**
+ * Side effects whose item count is unknown before dispatch, when the action charges per item.
+ * Their estimate would count one item, so a cost cap cannot be enforced; returns their ids.
+ */
+export function unboundedPerItemCost(spec: CostEstimateSpec | undefined, sideEffects: readonly SideEffect[]): string[] {
+  if (!spec || !(spec.per_item > 0)) return [];
+  return sideEffects.filter((s) => s.class !== "none" && !s.bounded).map((s) => s.id);
 }
 
 /** Returns null when child narrows parent, or a human-readable problem string otherwise. */

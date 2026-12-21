@@ -248,10 +248,10 @@ class PgTx implements JournalTx {
     return (r.rowCount ?? 0) > 0;
   }
 
-  async listActiveRevokedCredentials(nowIso: string): Promise<{ jti: string; expires_at: string }[]> {
+  async listActiveRevokedCredentials(nowIso: string, limit: number): Promise<{ jti: string; expires_at: string }[]> {
     const rows = await this.many<{ jti: string; expires_at: Date | string }>(
-      "SELECT jti, expires_at FROM issued_credentials WHERE revoked_at IS NOT NULL AND expires_at > $1 ORDER BY expires_at ASC LIMIT 10000",
-      [nowIso],
+      "SELECT jti, expires_at FROM issued_credentials WHERE revoked_at IS NOT NULL AND expires_at > $1 ORDER BY expires_at ASC LIMIT $2",
+      [nowIso, limit],
     );
     return rows.map((r) => ({ jti: r.jti, expires_at: iso(r.expires_at) }));
   }
@@ -513,8 +513,9 @@ class PgTx implements JournalTx {
 
   async sumCostForGrant(grantId: string, unit: string): Promise<bigint> {
     const r = await this.one<{ total: string }>(
-      `SELECT COALESCE(SUM(CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END), 0)::text AS total
-         FROM operations WHERE grant_id = $1 AND cost_unit = $2`,
+      `SELECT (COALESCE((SELECT SUM(CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END)
+                           FROM operations WHERE grant_id = $1 AND cost_unit = $2), 0)
+             + COALESCE((SELECT SUM(amount) FROM cost_ledger WHERE grant_id = $1 AND unit = $2), 0))::text AS total`,
       [grantId, unit],
     );
     return parseDecimalToMicros(r?.total ?? "0");
@@ -522,8 +523,9 @@ class PgTx implements JournalTx {
 
   async sumCostForTask(taskId: string, unit: string): Promise<bigint> {
     const r = await this.one<{ total: string }>(
-      `SELECT COALESCE(SUM(CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END), 0)::text AS total
-         FROM operations WHERE task_id = $1 AND cost_unit = $2`,
+      `SELECT (COALESCE((SELECT SUM(CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END)
+                           FROM operations WHERE task_id = $1 AND cost_unit = $2), 0)
+             + COALESCE((SELECT SUM(amount) FROM cost_ledger WHERE task_id = $1 AND unit = $2), 0))::text AS total`,
       [taskId, unit],
     );
     return parseDecimalToMicros(r?.total ?? "0");
@@ -818,14 +820,27 @@ class PgTx implements JournalTx {
           ))`,
       [olderThanIso],
     );
-    const r = await this.c.query(
-      `DELETE FROM operations
-        WHERE request_key_expired AND completed_at < $1
-          AND execution_status IN ('completed','failed','partial','cancelled')
-          AND recovery_status NOT IN ('requested','running','unknown')`,
+    // Spent cost moves into the ledger in the same statement, so budgets are unchanged by purging.
+    const r = await this.one<{ n: string }>(
+      `WITH purged AS (
+         DELETE FROM operations
+          WHERE request_key_expired AND completed_at < $1
+            AND execution_status IN ('completed','failed','partial','cancelled')
+            AND recovery_status NOT IN ('requested','running','unknown')
+         RETURNING grant_id, task_id, cost_unit,
+                   CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END AS spent
+       ), ledger AS (
+         INSERT INTO cost_ledger (grant_id, task_id, unit, amount)
+         SELECT grant_id, task_id, cost_unit, SUM(spent) FROM purged
+          WHERE cost_unit IS NOT NULL
+          GROUP BY grant_id, task_id, cost_unit
+         HAVING SUM(spent) > 0
+         ON CONFLICT (grant_id, task_id, unit) DO UPDATE SET amount = cost_ledger.amount + EXCLUDED.amount
+       )
+       SELECT count(*)::text AS n FROM purged`,
       [olderThanIso],
     );
-    return r.rowCount ?? 0;
+    return Number(r?.n ?? 0);
   }
 }
 

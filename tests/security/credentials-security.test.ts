@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { HttpCredentialResolver } from "@verified-action-protocol/api";
 import { generateEphemeralSigningKey, type SigningKey } from "@verified-action-protocol/credentials";
-import { VapError } from "@verified-action-protocol/protocol";
+import type { Principal } from "@verified-action-protocol/core";
+import { PROTOCOL_VERSION, VapError } from "@verified-action-protocol/protocol";
 import { renderLineageHtml } from "@verified-action-protocol/sdk";
-import { AGENT, key, ownerCheck, startHarness, type Harness } from "../helpers/harness.ts";
+import { AGENT, key, OPERATOR, ownerCheck, startHarness, type Harness } from "../helpers/harness.ts";
 
 describe("ADR 0009 security: trust-cap clamping, replay resistance, signature stripping and confidentiality", () => {
   let issuer: Harness;
@@ -162,6 +163,37 @@ describe("ADR 0009 security: trust-cap clamping, replay resistance, signature st
       () => receiverB.agent.acceptCredential([stripped]),
       (e: unknown) => e instanceof VapError && e.code === "CREDENTIAL_INVALID",
     );
+  });
+
+  test("a principal without the agent role can neither accept nor delegate a credential", async () => {
+    const viewer: Principal = { id: "demo-viewer", roles: ["viewer"], authMethod: "demo" };
+    const g = await issuer.grant({
+      principal: viewer.id,
+      allowed_actions: ["issues.update_owner"],
+      allowed_targets: ["issue://issue-tracker/*"],
+      risk_ceiling: 1,
+      preauthorized_actions: [],
+    });
+    const minted = await issuer.operator.mintCredential(g.id, { audience: receiverB.apiUrl, max_delegation_depth: 1 });
+    const forbidden = (e: unknown) => e instanceof VapError && e.code === "FORBIDDEN";
+
+    await assert.rejects(() => receiverB.coordinator.acceptCredential(viewer, { protocol_version: PROTOCOL_VERSION, chain: minted.chain }), forbidden);
+    await assert.rejects(
+      () =>
+        issuer.coordinator.delegateCredential(viewer, {
+          protocol_version: PROTOCOL_VERSION,
+          chain: minted.chain,
+          subject: AGENT.id,
+          audience: receiverB.apiUrl,
+          max_delegation_depth: 0,
+        }),
+      forbidden,
+    );
+
+    const grants = await receiverB.coordinator.listGrants(OPERATOR);
+    assert.ok(!grants.some((gr) => gr.principal === viewer.id), "no grant may be created for a principal without the agent role");
+    const denied = await receiverB.coordinator.listActivity(OPERATOR, { principal: viewer.id, result: "denied" });
+    assert.ok(denied.some((r) => r.method === "credential.accept"), "the refused accept is recorded as a denial");
   });
 
   test("raw JWS credentials never appear in logs, activity, grants, events, evidence or lineage exports", async () => {

@@ -8,6 +8,7 @@ import {
   microsToDecimalString,
   parseDecimalToMicros,
   toMicros,
+  unboundedPerItemCost,
 } from "@verified-action-protocol/core";
 
 test("micro-unit cost arithmetic avoids floating-point drift", () => {
@@ -45,4 +46,16 @@ test("effectiveCostLimit prefers task cap when present", () => {
   assert.deepEqual(effectiveCostLimit(g, null), g);
   assert.deepEqual(effectiveCostLimit(null, t), t);
   assert.equal(effectiveCostLimit(null, null), null);
+});
+
+test("unboundedPerItemCost flags per-item costs whose item count is unknown before dispatch", () => {
+  const perItem = { unit: "USD", per_call: 0, per_item: 1 };
+  const flat = { unit: "USD", per_call: 1, per_item: 0 };
+  const bounded = { id: "issue_created", description: "issues", class: "compensable" as const, bounded: true };
+  const unbounded = { id: "issues_created", description: "batch", class: "compensable" as const, bounded: false };
+  const readOnly = { id: "read", description: "read", class: "none" as const, bounded: false };
+  assert.deepEqual(unboundedPerItemCost(perItem, [bounded, unbounded, readOnly]), ["issues_created"]);
+  assert.deepEqual(unboundedPerItemCost(perItem, [bounded, readOnly]), []);
+  assert.deepEqual(unboundedPerItemCost(flat, [unbounded]), [], "a flat per-call cost does not depend on the item count");
+  assert.deepEqual(unboundedPerItemCost(undefined, [unbounded]), []);
 });

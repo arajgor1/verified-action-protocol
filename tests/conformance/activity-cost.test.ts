@@ -235,4 +235,35 @@ describe("cost budgets: estimation, reservation, settlement, unknown retention, 
     const { operation: op2 } = await h.agent.execute(p2.id, key("m2-after"));
     assert.equal(op2.execution_status, "queued");
   });
+  test("purging resolved operations keeps their cost in the budget", async () => {
+    // issues.create costs 0.1 + 0.05 per item = 0.15 USD; the cap allows exactly two.
+    const grant = await h.grant({
+      allowed_actions: ["issues.create"],
+      preauthorized_actions: ["issues.create"],
+      limits: { max_operations: null, max_items_per_operation: null, max_concurrent_operations: null, max_cost: { unit: "USD", amount: 0.3 } },
+    });
+    const task = await h.task(grant, [], { actions: ["issues.create"], resources: ["issue://issue-tracker/*"] });
+    const ids: string[] = [];
+    for (const n of [1, 2]) {
+      const p = await h.agent.prepare({ task_id: task.id, action_id: "issues.create", arguments: { title: `ledger-${n}`, owner: "alice" } });
+      ids.push((await h.agent.execute(p.id, key(`ledger-${n}`))).operation.id);
+    }
+    await h.drain();
+    for (const id of ids) assert.equal((await h.agent.getOperation(id)).execution_status, "completed");
+
+    // Retention ends for both operations: their keys expire and the purge deletes them.
+    const pool = (h.coordinator.journal as unknown as { pool: { query: (sql: string, params: unknown[]) => Promise<unknown> } }).pool;
+    await pool.query("UPDATE operations SET request_key_expired = true WHERE id = ANY($1::text[])", [ids]);
+    const cutoff = new Date(Date.now() + 60_000).toISOString();
+    const purged = await h.coordinator.journal.transaction((tx) => tx.purgeResolvedOperations(cutoff));
+    assert.ok(purged >= 2, `both operations are purged (purged ${purged})`);
+    await assert.rejects(h.agent.getOperation(ids[0]), (e: unknown) => e instanceof VapError && e.code === "NOT_FOUND");
+
+    // The spent 0.30 USD still counts: a third call is refused.
+    const p3 = await h.agent.prepare({ task_id: task.id, action_id: "issues.create", arguments: { title: "ledger-3", owner: "alice" } });
+    await assert.rejects(
+      h.agent.execute(p3.id, key("ledger-3")),
+      (e: unknown) => e instanceof VapError && e.code === "LIMIT_EXCEEDED" && e.details.denial_reason === "cost_budget_exceeded",
+    );
+  });
 });
