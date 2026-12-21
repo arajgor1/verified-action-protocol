@@ -17,7 +17,7 @@ import type {
 import type { StoredOperation, StoredPlan } from "./journal.js";
 
 export function operationView(op: StoredOperation): Operation {
-  return {
+  const view: Operation = {
     protocol_version: PROTOCOL_VERSION,
     id: op.id,
     plan_id: op.plan_id,
@@ -44,6 +44,8 @@ export function operationView(op: StoredOperation): Operation {
     completed_at: op.completed_at,
     row_revision: op.row_revision,
   };
+  if (op.cost) view.cost = op.cost;
+  return view;
 }
 
 export interface PlanEvaluationContext {
@@ -128,6 +130,7 @@ export function planView(plan: StoredPlan, ev: PlanEvaluation): Plan {
     },
     recovery_of: plan.recovery_of,
   };
+  if (plan.cost_estimate) view.cost_estimate = plan.cost_estimate;
   if (plan.frozen) view.extensions = { "vap.prepare": plan.frozen };
   return view;
 }

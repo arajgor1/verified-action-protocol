@@ -75,6 +75,29 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 export const PREDICATE_OPS = ["eq", "neq", "in", "not_in", "exists", "not_exists", "range", "length_range", "all", "any"] as const;
 export type PredicateOp = (typeof PREDICATE_OPS)[number];
 
+export const DENIAL_REASONS = [
+  "principal_mismatch",
+  "grant_revoked",
+  "grant_expired",
+  "action_not_in_grant",
+  "action_not_in_task_scope",
+  "target_out_of_scope",
+  "risk_above_ceiling",
+  "approval_required",
+  "approval_invalid",
+  "self_approval",
+  "limit_exceeded",
+  "cost_budget_exceeded",
+  "credential_invalid",
+  "credential_revoked",
+  "task_suspended",
+  "rate_limited",
+] as const;
+export type DenialReason = (typeof DENIAL_REASONS)[number];
+
+export const ACTIVITY_RESULTS = ["allowed", "denied", "error"] as const;
+export type ActivityResult = (typeof ACTIVITY_RESULTS)[number];
+
 export const EVENT_TYPES = [
   "operation.accepted",
   "dispatch.denied",

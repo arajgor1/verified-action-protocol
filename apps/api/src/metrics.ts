@@ -35,6 +35,11 @@ export class Metrics {
       lines.push("# TYPE vap_worker_claims_live gauge", `vap_worker_claims_live ${claims.rows[0].n}`);
       const recov = await pool.query("SELECT count(*)::int AS n FROM operations WHERE recovery_status IN ('failed','unknown')");
       lines.push("# TYPE vap_recovery_failed_or_unknown gauge", `vap_recovery_failed_or_unknown ${recov.rows[0].n}`);
+      const denials = await pool.query("SELECT COALESCE(denial_reason, 'unspecified') AS reason, count(*)::int AS n FROM activity WHERE result = 'denied' AND method <> 'principal.denials_repeated' GROUP BY 1");
+      lines.push("# TYPE vap_activity_denials_total counter");
+      for (const r of denials.rows) lines.push(`vap_activity_denials_total{reason="${r.reason}"} ${r.n}`);
+      const flagged = await pool.query("SELECT count(*)::int AS n FROM activity WHERE method = 'principal.denials_repeated' AND flagged");
+      lines.push("# TYPE vap_repeated_denials_flagged_total counter", `vap_repeated_denials_flagged_total ${flagged.rows[0].n}`);
     }
     lines.push("# TYPE vap_authentication_denials_total counter", `vap_authentication_denials_total ${this.authDenials}`);
     lines.push("# TYPE vap_authorization_denials_total counter", `vap_authorization_denials_total ${this.authorizationDenials}`);

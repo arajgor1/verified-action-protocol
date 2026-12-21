@@ -61,6 +61,9 @@ export async function createRuntime(cfg: RuntimeConfig, opts: { dispatchMode?: R
     artifacts,
     claimLeaseMs: cfg.claimLeaseMs,
     maxReconcileAttempts: cfg.maxReconcileAttempts,
+    repeatedDenialsThreshold: cfg.repeatedDenialsThreshold,
+    repeatedDenialsWindowMs: cfg.repeatedDenialsWindowSeconds * 1000,
+    onRepeatedDenials: cfg.onRepeatedDenials,
   });
   // Bootstrap subjects get roles only when they have none yet, so a later revocation by an
   // operator is not undone by a restart. A subject in both lists gets the union.

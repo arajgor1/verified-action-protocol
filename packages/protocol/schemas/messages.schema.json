@@ -16,6 +16,7 @@
         "requirements": { "type": "array", "maxItems": 64, "items": { "$ref": "task.schema.json#/$defs/statement" } },
         "assumptions": { "type": "array", "maxItems": 64, "items": { "$ref": "task.schema.json#/$defs/statement" } },
         "required_checks": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/check" } },
+        "max_cost": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] },
         "extensions": { "$ref": "common.schema.json#/$defs/extensions" }
       }
     },
@@ -192,7 +193,8 @@
               "action": { "$ref": "action.schema.json" },
               "permitted": { "type": "boolean" },
               "requires_approval": { "type": "boolean" },
-              "blockers": { "type": "array", "items": { "type": "string", "maxLength": 512 } }
+              "blockers": { "type": "array", "items": { "type": "string", "maxLength": 512 } },
+              "denial_reasons": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/denial_reason" } }
             }
           }
         }
@@ -411,6 +413,25 @@
       "properties": {
         "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
         "error": { "$ref": "common.schema.json#/$defs/error" }
+      }
+    },
+    "task_resume_request": {
+      "description": "Operator-only. Resumes a task suspended after repeated denials.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "note": { "type": "string", "maxLength": 1024 }
+      }
+    },
+    "activity_list_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "activity"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "activity": { "type": "array", "items": { "$ref": "activity.schema.json" } }
       }
     }
   }

@@ -1,6 +1,7 @@
 import type {
   ActionDescriptor,
   Check,
+  CostLimit,
   Effect,
   Operation,
   Plan,
@@ -84,6 +85,8 @@ export interface AdapterResult {
   result_summary: Record<string, unknown> | null;
   external_handle: string | null;
   error?: VapErrorBody | null;
+  /** Actual cost reported by the destination/adapter for this dispatch, if known. */
+  actual_cost?: CostLimit | null;
   /** Redacted, bounded diagnostics (e.g. HTTP status, parse status, linked network events). */
   diagnostics?: Record<string, unknown>;
 }

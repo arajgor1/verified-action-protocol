@@ -68,18 +68,20 @@ const grant: Grant = {
 };
 const scope = { actions: ["issues.*"], resources: ["issue://t/*"] };
 
-test("grant evaluation enforces principal, scope, ceiling and approval tiers", () => {
+test("grant evaluation enforces principal, scope, ceiling and approval tiers with closed denial reasons", () => {
   const base = { grant, principalId: "agent", actionId: "issues.update", tier: 1 as const, resources: ["issue://t/issues/1"], taskScope: scope, now: Date.now() };
-  assert.deepEqual(evaluateGrant(base), { permitted: true, blockers: [], requiresApproval: false, approvalReason: null });
-  assert.ok(!evaluateGrant({ ...base, principalId: "other" }).permitted);
-  assert.ok(!evaluateGrant({ ...base, resources: ["issue://other/1"] }).permitted);
-  assert.ok(!evaluateGrant({ ...base, tier: 3 }).permitted, "tier above ceiling");
+  assert.deepEqual(evaluateGrant(base), { permitted: true, blockers: [], denialReasons: [], requiresApproval: false, approvalReason: null });
+  assert.deepEqual(evaluateGrant({ ...base, principalId: "other" }).denialReasons, ["principal_mismatch"]);
+  assert.deepEqual(evaluateGrant({ ...base, resources: ["issue://other/1"] }).denialReasons, ["target_out_of_scope"]);
+  assert.deepEqual(evaluateGrant({ ...base, tier: 3 }).denialReasons, ["risk_above_ceiling"]);
+  assert.deepEqual(evaluateGrant({ ...base, actionId: "billing.charge", taskScope: { actions: ["*"], resources: ["issue://t/*"] } }).denialReasons, ["action_not_in_grant"]);
+  assert.deepEqual(evaluateGrant({ ...base, actionId: "issues.update", taskScope: { actions: ["issues.create"], resources: ["issue://t/*"] } }).denialReasons, ["action_not_in_task_scope"]);
   assert.ok(evaluateGrant({ ...base, tier: 2 }).requiresApproval, "tier 2 needs approval unless preauthorized");
   assert.ok(!evaluateGrant({ ...base, tier: 2, actionId: "issues.create" }).requiresApproval);
   assert.ok(evaluateGrant({ ...base, grant: { ...grant, risk_ceiling: 3, preauthorized_actions: ["*"] }, tier: 3 }).requiresApproval, "tier 3 always needs approval");
-  assert.ok(!evaluateGrant({ ...base, grant: { ...grant, revoked_at: new Date().toISOString() } }).permitted);
+  assert.deepEqual(evaluateGrant({ ...base, grant: { ...grant, revoked_at: new Date().toISOString() } }).denialReasons, ["grant_revoked"]);
   // Derive "already expired" from the same instant the evaluation uses (no clock-tick flake).
-  assert.ok(!evaluateGrant({ ...base, grant: { ...grant, expires_at: new Date(base.now - 1).toISOString() } }).permitted);
+  assert.deepEqual(evaluateGrant({ ...base, grant: { ...grant, expires_at: new Date(base.now - 1).toISOString() } }).denialReasons, ["grant_expired"]);
 });
 
 test("task scope can narrow but never widen a grant", () => {

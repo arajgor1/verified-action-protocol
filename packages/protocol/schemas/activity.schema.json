@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vap.invalid/0.1/activity.schema.json",
+  "title": "Activity record",
+  "description": "Append-only record of an authenticated request touching a grant, task, plan or operation, allowed or denied. Raw arguments are never stored.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "id",
+    "at",
+    "principal",
+    "method",
+    "grant_id",
+    "task_id",
+    "plan_id",
+    "operation_id",
+    "action_id",
+    "resources",
+    "arguments_digest",
+    "arguments_bytes",
+    "result",
+    "error_code",
+    "denial_reason",
+    "flagged",
+    "detail"
+  ],
+  "properties": {
+    "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "principal": { "$ref": "common.schema.json#/$defs/principal" },
+    "method": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "grant_id": { "anyOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }] },
+    "task_id": { "anyOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }] },
+    "plan_id": { "anyOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }] },
+    "operation_id": { "anyOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }] },
+    "action_id": { "anyOf": [{ "$ref": "common.schema.json#/$defs/action_id" }, { "type": "null" }] },
+    "resources": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "type": "string", "maxLength": 2048 }
+    },
+    "arguments_digest": {
+      "anyOf": [{ "type": "string", "pattern": "^hmac-sha256:[0-9a-f]{64}$" }, { "type": "null" }]
+    },
+    "arguments_bytes": { "type": ["integer", "null"], "minimum": 0 },
+    "result": { "$ref": "common.schema.json#/$defs/activity_result" },
+    "error_code": { "anyOf": [{ "$ref": "common.schema.json#/$defs/error_code" }, { "type": "null" }] },
+    "denial_reason": { "anyOf": [{ "$ref": "common.schema.json#/$defs/denial_reason" }, { "type": "null" }] },
+    "flagged": { "type": "boolean" },
+    "detail": { "type": ["string", "null"], "maxLength": 512 }
+  }
+}

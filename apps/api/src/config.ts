@@ -27,6 +27,9 @@ export interface RuntimeConfig {
   perPrincipalRps: number;
   claimLeaseMs: number;
   maxReconcileAttempts: number;
+  repeatedDenialsThreshold: number;
+  repeatedDenialsWindowSeconds: number;
+  onRepeatedDenials: "flag" | "suspend_task";
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -62,6 +65,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const dispatchMode = (env.VAP_DISPATCH_MODE ?? "inline") as RuntimeConfig["dispatchMode"];
   if (!["inline", "cloud-run-job", "none"].includes(dispatchMode)) throw new Error("VAP_DISPATCH_MODE must be inline, cloud-run-job or none");
   if (dispatchMode === "cloud-run-job" && !env.VAP_WORKER_JOB) throw new Error("VAP_WORKER_JOB is required for cloud-run-job dispatch");
+  const onRepeatedDenials = (env.VAP_ON_REPEATED_DENIALS ?? "flag") as RuntimeConfig["onRepeatedDenials"];
+  if (!["flag", "suspend_task"].includes(onRepeatedDenials)) {
+    throw new Error("VAP_ON_REPEATED_DENIALS must be flag or suspend_task");
+  }
   const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   return {
     env: mode,
@@ -90,6 +97,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     perPrincipalRps: Number(env.VAP_PRINCIPAL_RPS ?? 50),
     claimLeaseMs: boundedInt(env.VAP_CLAIM_LEASE_MS, 30_000, 2_000, 600_000, "VAP_CLAIM_LEASE_MS"),
     maxReconcileAttempts: boundedInt(env.VAP_MAX_RECONCILE_ATTEMPTS, 5, 1, 50, "VAP_MAX_RECONCILE_ATTEMPTS"),
+    repeatedDenialsThreshold: boundedInt(env.VAP_REPEATED_DENIALS_THRESHOLD, 5, 1, 1000, "VAP_REPEATED_DENIALS_THRESHOLD"),
+    repeatedDenialsWindowSeconds: boundedInt(env.VAP_REPEATED_DENIALS_WINDOW_SECONDS, 600, 10, 86400, "VAP_REPEATED_DENIALS_WINDOW_SECONDS"),
+    onRepeatedDenials,
   };
 }
 

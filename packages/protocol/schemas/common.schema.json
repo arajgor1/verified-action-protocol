@@ -221,6 +221,71 @@
         "details": { "type": "object", "maxProperties": 32 },
         "evidence_refs": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/id" } }
       }
+    },
+    "denial_reason": {
+      "type": "string",
+      "enum": [
+        "principal_mismatch",
+        "grant_revoked",
+        "grant_expired",
+        "action_not_in_grant",
+        "action_not_in_task_scope",
+        "target_out_of_scope",
+        "risk_above_ceiling",
+        "approval_required",
+        "approval_invalid",
+        "self_approval",
+        "limit_exceeded",
+        "cost_budget_exceeded",
+        "credential_invalid",
+        "credential_revoked",
+        "task_suspended",
+        "rate_limited"
+      ]
+    },
+    "activity_result": {
+      "type": "string",
+      "enum": ["allowed", "denied", "error"]
+    },
+    "cost_unit": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,31}$",
+      "maxLength": 32
+    },
+    "cost_amount": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000000000
+    },
+    "cost_estimate_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "per_call", "per_item"],
+      "properties": {
+        "unit": { "$ref": "#/$defs/cost_unit" },
+        "per_call": { "$ref": "#/$defs/cost_amount" },
+        "per_item": { "$ref": "#/$defs/cost_amount" }
+      }
+    },
+    "cost_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "amount"],
+      "properties": {
+        "unit": { "$ref": "#/$defs/cost_unit" },
+        "amount": { "$ref": "#/$defs/cost_amount" }
+      }
+    },
+    "operation_cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "reserved", "actual", "settled"],
+      "properties": {
+        "unit": { "$ref": "#/$defs/cost_unit" },
+        "reserved": { "$ref": "#/$defs/cost_amount" },
+        "actual": { "anyOf": [{ "$ref": "#/$defs/cost_amount" }, { "type": "null" }] },
+        "settled": { "type": "boolean" }
+      }
     }
   }
 }

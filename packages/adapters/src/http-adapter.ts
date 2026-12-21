@@ -128,6 +128,7 @@ export class HttpAdapter implements Adapter {
       limits: { max_items: a.max_items ?? null },
     };
     if (a.description) d.description = a.description;
+    if (a.cost) d.cost = a.cost;
     if (a.timeout_ms) d.extensions = { "vap.execution_timeout_ms": a.timeout_ms };
     return d;
   }
@@ -327,7 +328,15 @@ export class HttpAdapter implements Adapter {
         return { outcome: "unknown", submission: "submitted", effects: this.allEffects(a, "unknown", "destination accepted but reported no item results"), result_summary: summary, external_handle: handle, diagnostics: diag, error: new VapError("OUTCOME_UNKNOWN", "destination response contained no recognizable effects").toBody() };
       }
       const outcome = applied === total ? "completed" : applied === 0 ? "failed" : "partial";
-      return { outcome, submission: "submitted", effects, result_summary: summary, external_handle: handle, diagnostics: diag };
+      let actualCost: AdapterResult["actual_cost"] = null;
+      if (a.response.cost_pointer) {
+        const c = jsonPointerGet(res.json, a.response.cost_pointer);
+        const unit = a.response.cost_unit ?? a.cost?.unit;
+        if (c.found && typeof c.value === "number" && Number.isFinite(c.value) && c.value >= 0 && unit) {
+          actualCost = { unit, amount: c.value };
+        }
+      }
+      return { outcome, submission: "submitted", effects, result_summary: summary, external_handle: handle, actual_cost: actualCost, diagnostics: diag };
     }
     if (res.status === 409 || res.status === 412) {
       return { outcome: "failed", submission: "submitted", effects: this.allEffects(a, "not_applied", "destination rejected the conditional write"), result_summary: null, external_handle: handle, diagnostics: diag, error: new VapError("CONFLICT", "destination rejected the write because the resource version changed").toBody() };

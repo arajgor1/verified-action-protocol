@@ -1,6 +1,7 @@
 export * from "./adapter.js";
 export * from "./artifacts.js";
 export * from "./coordinator.js";
+export * from "./cost.js";
 export * from "./executor.js";
 export * from "./journal.js";
 export * from "./log.js";

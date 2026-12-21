@@ -1,4 +1,6 @@
 import type {
+  ActivityRecord,
+  ActivityResult,
   Approval,
   Effect,
   EventType,
@@ -6,6 +8,7 @@ import type {
   ExecutionStatus,
   Grant,
   Operation,
+  OperationCost,
   OperationEvent,
   Plan,
   RecoveryStatus,
@@ -54,6 +57,7 @@ export interface StoredOperation {
   submitted_at: string | null;
   completed_at: string | null;
   row_revision: number;
+  cost?: OperationCost | null;
 }
 
 export interface AttemptRow {
@@ -85,6 +89,15 @@ export interface OperationFilter {
   limit: number;
 }
 
+export interface ActivityFilter {
+  principal?: string;
+  grant_id?: string;
+  task_id?: string;
+  flagged?: boolean;
+  result?: ActivityResult;
+  limit: number;
+}
+
 export interface TombstoneRow {
   request_key_digest: string;
   operation_id: string;
@@ -112,10 +125,13 @@ export interface JournalTx {
   /** Compare-and-set on contract_revision; also appends to task_revisions. */
   reviseTask(task: Task, expectedRevision: number): Promise<boolean>;
   getTask(id: string): Promise<Task | null>;
+  suspendTask(id: string, at: string, reason: string): Promise<Task | null>;
+  resumeTask(id: string): Promise<Task | null>;
 
   // plans
   insertPlan(plan: StoredPlan): Promise<void>;
   getPlan(id: string): Promise<StoredPlan | null>;
+  listPlansForTask(taskId: string, limit?: number): Promise<StoredPlan[]>;
 
   // approvals
   insertApproval(approval: Approval): Promise<void>;
@@ -136,6 +152,18 @@ export interface JournalTx {
   listOperations(filter: OperationFilter): Promise<StoredOperation[]>;
   countOperationsForGrant(grantId: string, unresolvedOnly: boolean): Promise<number>;
   listRunningOperationsForGrant(grantId: string): Promise<StoredOperation[]>;
+  /** Exact micro-unit sum of reserved (unsettled) + actual (settled) cost for a grant and unit. */
+  sumCostForGrant(grantId: string, unit: string): Promise<bigint>;
+  /** Exact micro-unit sum of reserved (unsettled) + actual (settled) cost for a task and unit. */
+  sumCostForTask(taskId: string, unit: string): Promise<bigint>;
+
+  // activity (append-only)
+  insertActivity(record: ActivityRecord): Promise<void>;
+  listActivity(filter: ActivityFilter): Promise<ActivityRecord[]>;
+  /** Counts non-synthetic denied activity rows for (grant, principal) strictly after sinceIso. */
+  countRecentDenials(grantId: string, principal: string, sinceIso: string): Promise<number>;
+  /** Timestamp of the most recent principal.denials_repeated flag row at or after sinceIso, if any. */
+  lastRepeatedDenialsFlagAt(grantId: string, principal: string, sinceIso: string): Promise<string | null>;
 
   // attempts
   insertAttempt(row: AttemptRow): Promise<void>;

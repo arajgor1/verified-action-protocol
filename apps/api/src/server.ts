@@ -10,6 +10,7 @@ import {
   VapError,
 } from "@verified-action-protocol/protocol";
 import type {
+  ActivityResult,
   ApprovalCreateRequest,
   GrantCreateRequest,
   HumanEvidenceRequest,
@@ -21,6 +22,7 @@ import type {
   RecoverRequest,
   SchemaName,
   TaskCreateRequest,
+  TaskResumeRequest,
   TaskReviseRequest,
 } from "@verified-action-protocol/protocol";
 import type { Coordinator, Logger, Principal } from "@verified-action-protocol/core";
@@ -294,6 +296,37 @@ export function createApiServer(deps: ApiDeps): http.Server {
     },
     {
       method: "POST",
+      pattern: new RegExp(`^/v1/operator/tasks/${ID}/resume$`),
+      auth: true,
+      handler: async (ctx, [id]) => {
+        const b = await body<TaskResumeRequest>(ctx, "messages#task_resume_request");
+        return { status: 200, body: await c.resumeTask(P(ctx), id, b.note ?? null), schema: "task" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/v1\/operator\/activity$/,
+      auth: true,
+      handler: async (ctx) => {
+        if (!hasRole(P(ctx), "operator") && !hasRole(P(ctx), "viewer")) throw new VapError("FORBIDDEN", "operator or viewer role required");
+        const flaggedRaw = ctx.url.searchParams.get("flagged");
+        const resultRaw = ctx.url.searchParams.get("result");
+        if (resultRaw !== null && !["allowed", "denied", "error"].includes(resultRaw)) {
+          throw new VapError("INVALID_ARGUMENT", "result must be allowed, denied or error");
+        }
+        const rows = await c.listActivity(P(ctx), {
+          task_id: ctx.url.searchParams.get("task_id") ?? undefined,
+          grant_id: ctx.url.searchParams.get("grant_id") ?? undefined,
+          principal: ctx.url.searchParams.get("principal") ?? undefined,
+          flagged: flaggedRaw === null ? undefined : flaggedRaw === "true" || flaggedRaw === "1",
+          result: (resultRaw as ActivityResult | null) ?? undefined,
+          limit: qInt(ctx, "limit", 100),
+        });
+        return { status: 200, body: envelope({ activity: rows }), schema: "messages#activity_list_response" };
+      },
+    },
+    {
+      method: "POST",
       pattern: /^\/v1\/operator\/principals$/,
       auth: true,
       handler: async (ctx) => {
@@ -388,7 +421,17 @@ export function createApiServer(deps: ApiDeps): http.Server {
           metrics.authDenials++;
           throw new VapError("FORBIDDEN", "authenticated principal has no VAP role; an operator must assign one");
         }
-        if (!buckets.take(ctx.principal.id)) throw new VapError("LIMIT_EXCEEDED", "rate limit exceeded", { status: 429 });
+        if (!buckets.take(ctx.principal.id)) {
+          await c.recordActivity({
+            principal: ctx.principal.id,
+            method: "rate_limit",
+            result: "denied",
+            error_code: "LIMIT_EXCEEDED",
+            denial_reason: "rate_limited",
+            detail: `${req.method ?? "GET"} ${url.pathname}`,
+          });
+          throw new VapError("LIMIT_EXCEEDED", "rate limit exceeded", { status: 429, details: { denial_reason: "rate_limited" } });
+        }
       }
       const params = route.pattern.exec(url.pathname)!.slice(1).filter((x) => x !== undefined);
       const r = await route.handler(ctx, params);

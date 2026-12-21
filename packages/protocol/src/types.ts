@@ -3,8 +3,10 @@
 // validating every runtime payload against the schemas (see ADR-0003).
 
 import type {
+  ActivityResult,
   CheckMethod,
   CheckResult,
+  DenialReason,
   EffectStatus,
   ErrorCode,
   EventType,
@@ -98,6 +100,45 @@ export interface TaskScope {
   resources: string[];
 }
 
+export interface CostEstimateSpec {
+  unit: string;
+  per_call: number;
+  per_item: number;
+}
+
+export interface CostLimit {
+  unit: string;
+  amount: number;
+}
+
+export interface OperationCost {
+  unit: string;
+  reserved: number;
+  actual: number | null;
+  settled: boolean;
+}
+
+export interface ActivityRecord {
+  protocol_version: "0.1";
+  id: string;
+  at: string;
+  principal: string;
+  method: string;
+  grant_id: string | null;
+  task_id: string | null;
+  plan_id: string | null;
+  operation_id: string | null;
+  action_id: string | null;
+  resources: string[];
+  arguments_digest: string | null;
+  arguments_bytes: number | null;
+  result: ActivityResult;
+  error_code: ErrorCode | null;
+  denial_reason: DenialReason | null;
+  flagged: boolean;
+  detail: string | null;
+}
+
 export interface Task {
   protocol_version: "0.1";
   id: string;
@@ -109,6 +150,9 @@ export interface Task {
   requirements: Statement[];
   assumptions: Statement[];
   required_checks: Check[];
+  max_cost?: CostLimit | null;
+  suspended_at?: string | null;
+  suspension_reason?: string | null;
   created_at: string;
   revised_at: string;
   extensions?: Extensions;
@@ -157,6 +201,7 @@ export interface ActionDescriptor {
   recovery_modes: RecoveryModeDescriptor[];
   plan_ttl_seconds: number;
   limits?: { max_items?: number | null };
+  cost?: CostEstimateSpec | null;
   extensions?: Extensions;
 }
 
@@ -197,6 +242,7 @@ export interface Plan {
   status_reasons?: string[];
   approval: { required: boolean; reason: string | null; state: ApprovalState; approval_id: string | null };
   recovery_of: string | null;
+  cost_estimate?: CostLimit | null;
   extensions?: Extensions;
 }
 
@@ -226,6 +272,7 @@ export interface Operation {
   submitted_at: string | null;
   completed_at: string | null;
   row_revision: number;
+  cost?: OperationCost | null;
   extensions?: Extensions;
 }
 
@@ -264,6 +311,7 @@ export interface GrantLimits {
   max_operations: number | null;
   max_items_per_operation: number | null;
   max_concurrent_operations: number | null;
+  max_cost?: CostLimit | null;
 }
 
 export interface Grant {
@@ -361,6 +409,7 @@ export interface ActionListEntry {
   permitted: boolean;
   requires_approval: boolean;
   blockers: string[];
+  denial_reasons?: DenialReason[];
 }
 
 export interface InfoResponse {
@@ -402,7 +451,13 @@ export interface TaskCreateRequest {
   requirements?: Statement[];
   assumptions?: Statement[];
   required_checks: Check[];
+  max_cost?: CostLimit | null;
   extensions?: Extensions;
+}
+
+export interface TaskResumeRequest {
+  protocol_version: "0.1";
+  note?: string;
 }
 
 export interface TaskReviseRequest {

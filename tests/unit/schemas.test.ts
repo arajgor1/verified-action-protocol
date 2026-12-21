@@ -25,6 +25,8 @@ test("TypeScript enums match the JSON Schema enums exactly (no drift)", () => {
     ["recovery_mode", P.RECOVERY_MODES],
     ["retry_disposition", P.RETRY_DISPOSITIONS],
     ["error_code", P.ERROR_CODES],
+    ["denial_reason", P.DENIAL_REASONS],
+    ["activity_result", P.ACTIVITY_RESULTS],
   ];
   for (const [def, values] of pairs) assert.deepEqual(common[def].enum, [...values], def);
   const eventEnum = ((schemas["event.schema.json"].properties as Record<string, { enum?: string[] }>).type).enum;
@@ -39,7 +41,7 @@ test("every schema compiles under strict mode with a pinned draft", () => {
     assert.match(String(s.$id), /^https:\/\/schemas\.vap\.invalid\/0\.1\//, file);
   }
   const v = schemaValidator();
-  for (const name of ["task", "observation", "action", "plan", "operation", "evidence", "grant", "approval", "event"] as SchemaName[]) {
+  for (const name of ["task", "observation", "action", "plan", "operation", "evidence", "grant", "approval", "event", "activity"] as SchemaName[]) {
     assert.ok(Array.isArray(v.check(name, {})), name);
   }
 });

@@ -28,6 +28,7 @@ export type SchemaName =
   | "grant"
   | "approval"
   | "event"
+  | "activity"
   | `messages#${string}`;
 
 export function loadSchemas(): Record<string, Record<string, unknown>> {

@@ -1,6 +1,8 @@
 import { PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, VapError } from "@verified-action-protocol/protocol";
 import type {
   ActionListEntry,
+  ActivityRecord,
+  ActivityResult,
   Approval,
   ApprovalCreateRequest,
   Evidence,
@@ -198,6 +200,20 @@ export class VapClient {
   }
   async sweep(): Promise<Record<string, number>> {
     return (await this.call<{ sweep: Record<string, number> }>("POST", "/v1/operator/sweep", this.envelope({}))).data.sweep;
+  }
+  async resumeTask(id: string, note?: string): Promise<Task> {
+    return (await this.call<Task>("POST", `/v1/operator/tasks/${encodeURIComponent(id)}/resume`, this.envelope(note ? { note } : {}))).data;
+  }
+  async listActivity(filter: { task_id?: string; grant_id?: string; principal?: string; flagged?: boolean; result?: ActivityResult; limit?: number } = {}): Promise<ActivityRecord[]> {
+    const q = new URLSearchParams();
+    if (filter.task_id) q.set("task_id", filter.task_id);
+    if (filter.grant_id) q.set("grant_id", filter.grant_id);
+    if (filter.principal) q.set("principal", filter.principal);
+    if (filter.flagged !== undefined) q.set("flagged", String(filter.flagged));
+    if (filter.result) q.set("result", filter.result);
+    if (filter.limit !== undefined) q.set("limit", String(filter.limit));
+    const qs = q.toString();
+    return (await this.call<{ activity: ActivityRecord[] }>("GET", `/v1/operator/activity${qs ? `?${qs}` : ""}`)).data.activity;
   }
 
   /** Polls until the operation leaves queued/running or the timeout passes. */
