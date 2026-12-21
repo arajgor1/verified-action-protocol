@@ -51,7 +51,7 @@ export function estimateActionCost(spec: CostEstimateSpec, itemCount: number | n
  * Side effects whose item count is unknown before dispatch, when the action charges per item.
  * Their estimate would count one item, so a cost cap cannot be enforced; returns their ids.
  */
-export function unboundedPerItemCost(spec: CostEstimateSpec | undefined, sideEffects: readonly SideEffect[]): string[] {
+export function unboundedPerItemCost(spec: CostEstimateSpec | null | undefined, sideEffects: readonly SideEffect[]): string[] {
   if (!spec || !(spec.per_item > 0)) return [];
   return sideEffects.filter((s) => s.class !== "none" && !s.bounded).map((s) => s.id);
 }
