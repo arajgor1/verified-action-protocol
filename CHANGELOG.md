@@ -2,6 +2,45 @@
 
 All notable changes are recorded here. The protocol is experimental until 1.0.
 
+## 0.2.0-rc.1 (experimental, protocol 0.2)
+
+### Added
+- **Protocol 0.2** (backwards-compatible with `"0.1"` clients; `supported_protocol_versions: ["0.1", "0.2"]`):
+  - Closed `denial_reason` enum (16 values), `activity.schema.json`, `grant_credential.schema.json`,
+    `status_list.schema.json`, `signed_receipt.schema.json`, `lineage_response`, cost limit/spec
+    types, `receipt.authority`, `grant.source`, and credential error codes (`CREDENTIAL_INVALID`,
+    `ISSUER_UNTRUSTED`, `CREDENTIAL_REVOKED`, `CREDENTIAL_STATUS_UNAVAILABLE`).
+- **Activity record & repeated-denial detection (ADR 0010, migration 0002)**:
+  - Append-only `activity` table (protected by `vap_forbid_update` trigger) recording allowed,
+    denied and error requests in separate transactions with keyed argument digests (never raw
+    arguments or secrets).
+  - Repeated-denial flagging (`principal.denials_repeated`), optional task suspension
+    (`VAP_ON_REPEATED_DENIALS=suspend_task`), `POST /v1/operator/tasks/{id}/resume`,
+    `GET /v1/operator/activity`, and Prometheus denial/flag counters.
+- **Cost budgets (ADR 0010, migration 0002)**:
+  - Optional `max_cost` on grants and tasks, optional `cost` estimate spec and response
+    `cost_pointer` on HTTP actions, exact micro-unit (`BigInt`) reservation under the grant lock,
+    undeclared-cost refusal under caps, and honest settlement rules (`not_submitted` -> 0,
+    `unknown` -> retained, settled -> `actual ?? reserved`).
+- **Task lineage export (ADR 0010)**:
+  - `GET /v1/tasks/{id}/lineage?format=prov|mermaid[&signed=true]` exporting W3C PROV-JSON
+    (including credential delegation chains with `actedOnBehalfOf` per hop), Mermaid flowcharts
+    with burst collapsing, and self-contained zero-network offline HTML via `vap lineage export`.
+  - Lost-reply quickstart task lineage evidence (`docs/demo/evidence/lost-reply-lineage.prov.json`
+    and `docs/demo/evidence/lost-reply-lineage.html`).
+- **Verifiable permissions & signed receipts (`@verified-action-protocol/credentials`, ADR 0009, migration 0003)**:
+  - New zero-external-dependency package (`node:crypto` only) implementing Ed25519 (`EdDSA`) keys,
+    RFC 7638 JWK thumbprint `kid`, canonical base64url JWS signing/verification, strict-narrowing
+    multi-hop delegation chains (1..4 links), exact `credential ∩ trust cap` pattern intersection,
+    signed status lists (`/.well-known/vap/status`), JWKS (`/.well-known/vap/jwks.json`), signed
+    receipts (`GET /v1/operations/{id}/receipt?signed=true`), and signed PROV lineage
+    (`GET /v1/tasks/{id}/lineage?format=prov&signed=true`).
+  - API routes `POST /v1/operator/grants/{id}/credentials`, `POST /v1/credentials/accept`,
+    `POST /v1/credentials/delegate`, SSRF-guarded remote JWKS/status resolver checked outside DB
+    transactions (fail closed with `CREDENTIAL_STATUS_UNAVAILABLE`), plan digest binding to
+    credential chain digests, and `vap credential verify` / `vap receipt verify` CLI commands.
+- **Tests**: full unit, conformance, fault and security coverage for ADR 0009 and ADR 0010.
+
 ## 0.1.0-rc.1 (experimental)
 
 ### Added

@@ -1,0 +1,74 @@
+{
+  "protocol_version": "0.1",
+  "task_id": "tsk_01ExampleTask01",
+  "format": "prov",
+  "generated_at": "2026-12-20T00:05:00.000Z",
+  "prov": {
+    "prefix": {
+      "vap": "https://verifiedactionprotocol.org/ns/0.2#"
+    },
+    "agent": {
+      "vap:person_demo-operator": {
+        "prov:type": "prov:Person",
+        "prov:label": "Operator demo-operator",
+        "vap:stage": "authority",
+        "vap:role": "operator",
+        "vap:principal": "demo-operator"
+      },
+      "vap:agent_demo-agent": {
+        "prov:type": "prov:SoftwareAgent",
+        "prov:label": "Agent demo-agent",
+        "vap:stage": "authority",
+        "vap:role": "agent",
+        "vap:principal": "demo-agent"
+      }
+    },
+    "entity": {
+      "vap:grant_grt_01ExampleGrant01": {
+        "prov:type": "vap:Grant",
+        "prov:label": "Grant grt_01ExampleGrant01",
+        "vap:stage": "authority",
+        "vap:grant_id": "grt_01ExampleGrant01"
+      }
+    },
+    "actedOnBehalfOf": {
+      "_:aob1": {
+        "prov:delegate": "vap:agent_demo-agent",
+        "prov:responsible": "vap:person_demo-operator",
+        "vap:grant_id": "grt_01ExampleGrant01"
+      }
+    }
+  },
+  "summary": {
+    "task_id": "tsk_01ExampleTask01",
+    "goal": "Create an issue despite a dropped reply",
+    "owner": "demo-agent",
+    "grant_id": "grt_01ExampleGrant01",
+    "contract_revision": 1,
+    "verified_complete": true,
+    "suspended_at": null,
+    "operations": {
+      "total": 1,
+      "verified": 1,
+      "unknown": 0,
+      "failed": 0,
+      "partial": 0,
+      "other": 0
+    },
+    "denials": {
+      "total": 0,
+      "flagged": 0,
+      "by_reason": {}
+    },
+    "cost": {
+      "unit": "USD",
+      "cap": 1,
+      "reserved": 0,
+      "spent": 0.15
+    },
+    "limits": {
+      "operations_used": 1,
+      "max_operations": 10
+    }
+  }
+}

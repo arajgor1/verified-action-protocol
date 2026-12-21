@@ -10,7 +10,11 @@ import {
   VapError,
 } from "@verified-action-protocol/protocol";
 import type {
+  ActivityResult,
   ApprovalCreateRequest,
+  CredentialAcceptRequest,
+  CredentialDelegateRequest,
+  CredentialMintRequest,
   GrantCreateRequest,
   HumanEvidenceRequest,
   InfoResponse,
@@ -21,6 +25,7 @@ import type {
   RecoverRequest,
   SchemaName,
   TaskCreateRequest,
+  TaskResumeRequest,
   TaskReviseRequest,
 } from "@verified-action-protocol/protocol";
 import type { Coordinator, Logger, Principal } from "@verified-action-protocol/core";
@@ -77,11 +82,36 @@ class TokenBuckets {
   }
 }
 
+/**
+ * Rate-limited requests are recorded as one activity row per principal per window, with a count
+ * of the ones not recorded individually, so a flood the limiter rejects does not become a flood of
+ * database writes.
+ */
+export class RateLimitLog {
+  private readonly windows = new Map<string, { start: number; suppressed: number }>();
+  constructor(private readonly windowMs: number) {}
+  /** Returns null to skip writing, or the number of rejections suppressed in the previous window. */
+  shouldRecord(principal: string, now = Date.now()): number | null {
+    const w = this.windows.get(principal);
+    if (w && now >= w.start && now - w.start < this.windowMs) {
+      w.suppressed++;
+      return null;
+    }
+    if (this.windows.size >= 10_000) {
+      for (const [k, v] of this.windows) if (now - v.start >= this.windowMs) this.windows.delete(k);
+      if (this.windows.size >= 10_000) this.windows.clear();
+    }
+    this.windows.set(principal, { start: now, suppressed: 0 });
+    return w?.suppressed ?? 0;
+  }
+}
+
 export function createApiServer(deps: ApiDeps): http.Server {
   const { coordinator: c, auth, log } = deps;
   const validator = schemaValidator();
   const metrics = new Metrics();
   const buckets = new TokenBuckets(deps.limits.perPrincipalRps);
+  const rateLimitLog = new RateLimitLog(60_000);
   let inFlight = 0;
 
   const readBody = (req: IncomingMessage): Promise<unknown> =>
@@ -141,6 +171,27 @@ export function createApiServer(deps: ApiDeps): http.Server {
     },
     {
       method: "GET",
+      pattern: /^\/\.well-known\/vap\/jwks\.json$/,
+      auth: false,
+      handler: async () => ({
+        status: 200,
+        body: c.jwks(),
+        headers: { "cache-control": "public, max-age=300" },
+      }),
+    },
+    {
+      method: "GET",
+      pattern: /^\/\.well-known\/vap\/status$/,
+      auth: false,
+      handler: async () => ({
+        status: 200,
+        body: await c.signedStatusList(),
+        raw: true,
+        headers: { "content-type": "application/vap-status+jwt", "cache-control": "public, max-age=30" },
+      }),
+    },
+    {
+      method: "GET",
       pattern: /^\/v1\/info$/,
       auth: true,
       handler: async () => {
@@ -157,6 +208,9 @@ export function createApiServer(deps: ApiDeps): http.Server {
             default_plan_ttl_seconds: c.opts.defaultPlanTtlSeconds,
             request_key_retention_seconds: deps.limits.requestKeyRetentionSeconds,
           },
+          issuer: c.issuerUrl,
+          jwks_uri: c.jwksUri,
+          status_uri: c.statusUri,
         };
         return { status: 200, body: info, schema: "messages#info" };
       },
@@ -171,6 +225,19 @@ export function createApiServer(deps: ApiDeps): http.Server {
       handler: async (ctx, [id]) => ({ status: 201, body: await c.reviseTask(P(ctx), id, await body<TaskReviseRequest>(ctx, "messages#task_revise_request")), schema: "task" }),
     },
     { method: "GET", pattern: new RegExp(`^/v1/tasks/${ID}/outcome$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.taskOutcome(P(ctx), id), schema: "messages#task_outcome" }) },
+    {
+      method: "GET",
+      pattern: new RegExp(`^/v1/tasks/${ID}/lineage$`),
+      auth: true,
+      handler: async (ctx, [id]) => {
+        const formatRaw = ctx.url.searchParams.get("format") ?? "prov";
+        if (formatRaw !== "prov" && formatRaw !== "mermaid") {
+          throw new VapError("INVALID_ARGUMENT", "format must be prov or mermaid");
+        }
+        const signed = ctx.url.searchParams.get("signed") === "true";
+        return { status: 200, body: await c.taskLineage(P(ctx), id, formatRaw, { signed }), schema: "messages#lineage_response" };
+      },
+    },
     // discovery and observation
     { method: "POST", pattern: /^\/v1\/observations$/, auth: true, handler: async (ctx) => ({ status: 200, body: await c.observe(P(ctx), await body<ObservationRequest>(ctx, "messages#observation_request")), schema: "observation" }) },
     {
@@ -214,7 +281,17 @@ export function createApiServer(deps: ApiDeps): http.Server {
       },
     },
     { method: "GET", pattern: new RegExp(`^/v1/operations/${ID}$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.getOperation(P(ctx), id), schema: "operation" }) },
-    { method: "GET", pattern: new RegExp(`^/v1/operations/${ID}/receipt$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.receipt(P(ctx), id), schema: "messages#receipt" }) },
+    {
+      method: "GET",
+      pattern: new RegExp(`^/v1/operations/${ID}/receipt$`),
+      auth: true,
+      handler: async (ctx, [id]) => {
+        if (ctx.url.searchParams.get("signed") === "true") {
+          return { status: 200, body: await c.signedReceipt(P(ctx), id), schema: "signed_receipt" };
+        }
+        return { status: 200, body: await c.receipt(P(ctx), id), schema: "messages#receipt" };
+      },
+    },
     { method: "GET", pattern: new RegExp(`^/v1/operations/${ID}/evidence$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: envelope({ evidence: await c.listEvidence(P(ctx), id) }) }) },
     {
       method: "GET",
@@ -271,9 +348,40 @@ export function createApiServer(deps: ApiDeps): http.Server {
     { method: "GET", pattern: /^\/v1\/approvals\/pending$/, auth: true, handler: async (ctx) => ({ status: 200, body: envelope({ plans: await c.listPendingApprovals(P(ctx)) }) }) },
     { method: "GET", pattern: /^\/v1\/grants$/, auth: true, handler: async (ctx) => ({ status: 200, body: envelope({ grants: await c.listGrants(P(ctx)) }) }) },
     { method: "GET", pattern: new RegExp(`^/v1/grants/${ID}$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.getGrant(P(ctx), id), schema: "grant" }) },
+    // verifiable grant credentials (ADR 0009)
+    {
+      method: "POST",
+      pattern: /^\/v1\/credentials\/accept$/,
+      auth: true,
+      handler: async (ctx) => ({
+        status: 201,
+        body: await c.acceptCredential(P(ctx), await body<CredentialAcceptRequest>(ctx, "messages#credential_accept_request")),
+        schema: "messages#credential_accept_response",
+      }),
+    },
+    {
+      method: "POST",
+      pattern: /^\/v1\/credentials\/delegate$/,
+      auth: true,
+      handler: async (ctx) => ({
+        status: 201,
+        body: await c.delegateCredential(P(ctx), await body<CredentialDelegateRequest>(ctx, "messages#credential_delegate_request")),
+        schema: "messages#credential_delegate_response",
+      }),
+    },
     // operator-only surface (never exposed as agent tools)
     { method: "POST", pattern: /^\/v1\/operator\/grants$/, auth: true, handler: async (ctx) => ({ status: 201, body: await c.createGrant(P(ctx), await body<GrantCreateRequest>(ctx, "messages#grant_create_request")), schema: "grant" }) },
     { method: "POST", pattern: new RegExp(`^/v1/operator/grants/${ID}/revoke$`), auth: true, handler: async (ctx, [id]) => ({ status: 200, body: await c.revokeGrant(P(ctx), id), schema: "grant" }) },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/v1/operator/grants/${ID}/credentials$`),
+      auth: true,
+      handler: async (ctx, [id]) => ({
+        status: 201,
+        body: await c.mintCredential(P(ctx), id, await body<CredentialMintRequest>(ctx, "messages#credential_mint_request")),
+        schema: "messages#credential_mint_response",
+      }),
+    },
     {
       method: "POST",
       pattern: /^\/v1\/operator\/approvals$/,
@@ -291,6 +399,37 @@ export function createApiServer(deps: ApiDeps): http.Server {
       pattern: new RegExp(`^/v1/operator/operations/${ID}/resolve$`),
       auth: true,
       handler: async (ctx, [id]) => ({ status: 200, body: await c.resolveOperation(P(ctx), id, await body<OperatorResolutionRequest>(ctx, "messages#operator_resolution_request")), schema: "operation" }),
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/v1/operator/tasks/${ID}/resume$`),
+      auth: true,
+      handler: async (ctx, [id]) => {
+        const b = await body<TaskResumeRequest>(ctx, "messages#task_resume_request");
+        return { status: 200, body: await c.resumeTask(P(ctx), id, b.note ?? null), schema: "task" };
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/v1\/operator\/activity$/,
+      auth: true,
+      handler: async (ctx) => {
+        if (!hasRole(P(ctx), "operator") && !hasRole(P(ctx), "viewer")) throw new VapError("FORBIDDEN", "operator or viewer role required");
+        const flaggedRaw = ctx.url.searchParams.get("flagged");
+        const resultRaw = ctx.url.searchParams.get("result");
+        if (resultRaw !== null && !["allowed", "denied", "error"].includes(resultRaw)) {
+          throw new VapError("INVALID_ARGUMENT", "result must be allowed, denied or error");
+        }
+        const rows = await c.listActivity(P(ctx), {
+          task_id: ctx.url.searchParams.get("task_id") ?? undefined,
+          grant_id: ctx.url.searchParams.get("grant_id") ?? undefined,
+          principal: ctx.url.searchParams.get("principal") ?? undefined,
+          flagged: flaggedRaw === null ? undefined : flaggedRaw === "true" || flaggedRaw === "1",
+          result: (resultRaw as ActivityResult | null) ?? undefined,
+          limit: qInt(ctx, "limit", 100),
+        });
+        return { status: 200, body: envelope({ activity: rows }), schema: "messages#activity_list_response" };
+      },
     },
     {
       method: "POST",
@@ -388,7 +527,20 @@ export function createApiServer(deps: ApiDeps): http.Server {
           metrics.authDenials++;
           throw new VapError("FORBIDDEN", "authenticated principal has no VAP role; an operator must assign one");
         }
-        if (!buckets.take(ctx.principal.id)) throw new VapError("LIMIT_EXCEEDED", "rate limit exceeded", { status: 429 });
+        if (!buckets.take(ctx.principal.id)) {
+          const suppressed = rateLimitLog.shouldRecord(ctx.principal.id);
+          if (suppressed !== null) {
+            await c.recordActivity({
+              principal: ctx.principal.id,
+              method: "rate_limit",
+              result: "denied",
+              error_code: "LIMIT_EXCEEDED",
+              denial_reason: "rate_limited",
+              detail: `${req.method ?? "GET"} ${url.pathname}${suppressed > 0 ? `; ${suppressed} more rate-limited requests since the last recorded one were not recorded individually` : ""}`,
+            });
+          }
+          throw new VapError("LIMIT_EXCEEDED", "rate limit exceeded", { status: 429, details: { denial_reason: "rate_limited" } });
+        }
       }
       const params = route.pattern.exec(url.pathname)!.slice(1).filter((x) => x !== undefined);
       const r = await route.handler(ctx, params);

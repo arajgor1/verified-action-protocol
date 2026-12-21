@@ -25,9 +25,35 @@
     "revoked_at": { "$ref": "common.schema.json#/$defs/nullable_timestamp" },
     "issuer": { "$ref": "common.schema.json#/$defs/principal" },
     "created_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "source": { "anyOf": [{ "$ref": "#/$defs/source" }, { "type": "null" }] },
     "extensions": { "$ref": "common.schema.json#/$defs/extensions" }
   },
   "$defs": {
+    "source": {
+      "description": "Authority provenance for this grant. Credential-backed grants record verified chain metadata without ever storing raw JWS tokens.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "local" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "chain_digest", "issuers", "jtis", "links"],
+          "properties": {
+            "kind": { "const": "credential" },
+            "chain_digest": { "$ref": "common.schema.json#/$defs/sha256_digest" },
+            "issuers": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "format": "uri", "maxLength": 512 } },
+            "jtis": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+            "links": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "common.schema.json#/$defs/credential_link_summary" } }
+          }
+        }
+      ]
+    },
     "limits": {
       "type": "object",
       "additionalProperties": false,
@@ -35,7 +61,8 @@
       "properties": {
         "max_operations": { "type": ["integer", "null"], "minimum": 1 },
         "max_items_per_operation": { "type": ["integer", "null"], "minimum": 1 },
-        "max_concurrent_operations": { "type": ["integer", "null"], "minimum": 1 }
+        "max_concurrent_operations": { "type": ["integer", "null"], "minimum": 1 },
+        "max_cost": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] }
       }
     }
   }

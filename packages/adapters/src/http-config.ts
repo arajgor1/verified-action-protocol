@@ -1,4 +1,4 @@
-import type { Check, SideEffect } from "@verified-action-protocol/protocol";
+import type { Check, CostEstimateSpec, SideEffect } from "@verified-action-protocol/protocol";
 
 /**
  * Declarative HTTP adapter configuration. Mappings are data, not executable templates:
@@ -99,7 +99,13 @@ export interface HttpActionConfig {
   response: {
     projection: string[];
     effects: HttpEffectMapping[];
+    /** Optional JSON pointer to the actual numeric cost reported by the destination. */
+    cost_pointer?: string;
+    /** Optional unit for cost_pointer (defaults to the action's declared cost.unit). */
+    cost_unit?: string;
   };
+  /** Optional declared cost estimate for budget enforcement (ADR 0010). */
+  cost?: CostEstimateSpec;
   verifiers?: string[];
   recovery?: {
     mode: "compensate";

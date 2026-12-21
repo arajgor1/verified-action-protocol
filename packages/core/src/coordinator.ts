@@ -1,5 +1,31 @@
 import {
+  buildJwks,
+  checkScopeNarrows,
+  computeChainDigest,
+  computeChainDigestFromTokens,
+  decodeJwsParts,
+  DEFAULT_CLOCK_TOLERANCE_SECONDS,
+  DEFAULT_CREDENTIAL_TTL_SECONDS,
+  DEFAULT_STATUS_TTL_SECONDS,
+  defaultJwksUrl,
+  defaultStatusUrl,
+  jwsDigest,
+  MAX_CREDENTIAL_TTL_SECONDS,
+  mintGrantCredential,
+  normalizeIssuerUrl,
+  signLineage,
+  signReceipt,
+  signStatusList,
+  verifyCredentialChain,
+  verifyStatusList,
+  type JwksDocument,
+  type PublicJwk,
+  type SigningKey,
+  type TrustedIssuerConfig,
+} from "@verified-action-protocol/credentials";
+import {
   canonicalize,
+  DENIAL_REASONS,
   keyedDigest,
   newId,
   PROTOCOL_VERSION,
@@ -9,14 +35,29 @@ import {
 import type {
   ActionDescriptor,
   ActionListEntry,
+  ActivityRecord,
+  ActivityResult,
   Approval,
   ApprovalCreateRequest,
   Check,
+  CostLimit,
+  CredentialAcceptRequest,
+  CredentialAcceptResponse,
+  CredentialDelegateRequest,
+  CredentialDelegateResponse,
+  CredentialMintRequest,
+  CredentialMintResponse,
+  CredentialScope,
+  DenialReason,
   Effect,
+  ErrorCode,
   Evidence,
   Grant,
   GrantCreateRequest,
+  GrantCredentialClaims,
   HumanEvidenceRequest,
+  LineageFormat,
+  LineageResponse,
   Observation,
   ObservationRequest,
   Operation,
@@ -28,6 +69,7 @@ import type {
   Receipt,
   RecoverRequest,
   ReconcileResolution,
+  SignedReceipt,
   Task,
   TaskCreateRequest,
   TaskOutcome,
@@ -35,11 +77,14 @@ import type {
 } from "@verified-action-protocol/protocol";
 import type { Adapter, AdapterContext, AdapterResult, ExecuteContext, LookupResult } from "./adapter.js";
 import type { ArtifactStore } from "./artifacts.js";
+import { costWithinLimit, effectiveCostLimit, estimateActionCost, fromMicros, toMicros, unboundedPerItemCost } from "./cost.js";
 import type { CloudExecutor } from "./executor.js";
-import type { Journal, JournalTx, OutboxItem, StoredOperation, StoredPlan } from "./journal.js";
+import type { ActivityFilter, Journal, JournalTx, OutboxItem, StoredOperation, StoredPlan } from "./journal.js";
+import { buildLineageSummary, buildMermaidDiagram, buildProvDocument } from "./lineage.js";
+import type { LineageOperationBundle, LineagePlanBundle, TaskLineageInput } from "./lineage.js";
 import type { Logger } from "./log.js";
 import { silentLogger } from "./log.js";
-import { evaluateGrant, scopeWithinGrant, anyResourceMatch } from "./policy.js";
+import { checkScopeWithinGrant, evaluateGrant, anyResourceMatch } from "./policy.js";
 import { evaluatePredicate, PredicateError, predicatePaths, validatePredicate, jsonPointerGet } from "./predicate.js";
 import type { Principal } from "./principal.js";
 import { hasRole } from "./principal.js";
@@ -48,6 +93,21 @@ import type { AdapterRegistry } from "./registry.js";
 import { expandTemplate } from "./template.js";
 import { buildReceipt, evaluatePlan, evaluateTaskOutcome, latestAggregateEvidence, operationView, planView } from "./views.js";
 import type { PlanEvaluation } from "./views.js";
+
+export interface CredentialRemoteResolver {
+  fetchJwks(issuer: string, jwksUrl: string, kid: string): Promise<JwksDocument>;
+  fetchStatusList(issuer: string, statusUrl: string): Promise<string>;
+}
+
+export interface CoordinatorCredentialsConfig {
+  issuerUrl: string | null;
+  signingKey: SigningKey | null;
+  retiredPublicKeys?: PublicJwk[];
+  trustedIssuers?: TrustedIssuerConfig[];
+  resolver?: CredentialRemoteResolver;
+  statusTtlSeconds?: number;
+  clockToleranceSeconds?: number;
+}
 
 export interface CoordinatorOptions {
   /** Deployment secret for keyed digests (plan digests, request-key digests). */
@@ -58,6 +118,7 @@ export interface CoordinatorOptions {
   log?: Logger;
   executor?: CloudExecutor | null;
   artifacts?: ArtifactStore | null;
+  credentials?: CoordinatorCredentialsConfig | null;
   claimLeaseMs?: number;
   defaultPlanTtlSeconds?: number;
   requestKeyRetentionMs?: number;
@@ -68,6 +129,41 @@ export interface CoordinatorOptions {
   defaultExecutionTimeoutMs?: number;
   maxExecutionTimeoutMs?: number;
   cancelPollMs?: number;
+  /** Number of denials by one principal under one grant within repeatedDenialsWindowMs before flagging (ADR 0010). */
+  repeatedDenialsThreshold?: number;
+  /** Sliding window in milliseconds for repeated-denial detection (default 10 minutes). */
+  repeatedDenialsWindowMs?: number;
+  /** Action taken when repeated denials trip: "flag" (default) or "suspend_task". */
+  onRepeatedDenials?: "flag" | "suspend_task";
+}
+
+export interface RecordActivityInput {
+  principal: string;
+  method: string;
+  grant_id?: string | null;
+  task_id?: string | null;
+  plan_id?: string | null;
+  operation_id?: string | null;
+  action_id?: string | null;
+  resources?: string[];
+  arguments?: unknown;
+  result: ActivityResult;
+  error_code?: ErrorCode | null;
+  denial_reason?: DenialReason | null;
+  flagged?: boolean;
+  detail?: string | null;
+}
+
+interface ActivityCtx {
+  grant_id: string | null;
+  task_id: string | null;
+  plan_id: string | null;
+  operation_id: string | null;
+  action_id: string | null;
+  resources: string[];
+  arguments?: unknown;
+  /** Internal denial reason override (used when the wire error stays opaque, e.g. NOT_FOUND for cross-principal access). */
+  denial_reason?: DenialReason | null;
 }
 
 /** Longest check deadline the API runs synchronously; longer checks go to a worker. */
@@ -82,15 +178,21 @@ class RecheckDenied extends Error {
   }
 }
 
+/** Matches the status_list schema's maxItems: a longer list is refused, never truncated. */
+const STATUS_LIST_MAX_ENTRIES = 10_000;
+/** How long a signed status list is reused before it is rebuilt (well under its 60 s lifetime). */
+const STATUS_LIST_CACHE_MS = 5_000;
+
 type DispatchStep =
   | { kind: "lost" }
   | { kind: "final"; op: StoredOperation }
   | { kind: "reconcile" }
+  | { kind: "deferred"; reason: string }
   | { kind: "execute"; op: StoredOperation; plan: StoredPlan; attempt: number };
 
 export interface DispatchSummary {
   operation_id: string;
-  result: "claimed_elsewhere" | "claim_lost" | "already_final" | "denied" | "executed" | "reconciled" | "cancelled";
+  result: "claimed_elsewhere" | "claim_lost" | "already_final" | "denied" | "deferred" | "executed" | "reconciled" | "cancelled";
   execution_status?: string;
 }
 
@@ -103,8 +205,12 @@ export class Coordinator {
   private readonly clock: () => number;
   private readonly executor: CloudExecutor | null;
   private readonly artifacts: ArtifactStore | null;
+  private readonly credCfg: CoordinatorCredentialsConfig | null;
+  private statusListGeneration = 0;
+  private statusListCache: { jws: string; at: number; gen: number; kid: string } | null = null;
+  private statusListPending: { promise: Promise<string>; gen: number; kid: string } | null = null;
   private readonly syncVerifications = new Map<string, number>();
-  readonly opts: Required<Omit<CoordinatorOptions, "digestKey" | "deploymentId" | "clock" | "log" | "executor" | "artifacts">>;
+  readonly opts: Required<Omit<CoordinatorOptions, "digestKey" | "deploymentId" | "clock" | "log" | "executor" | "artifacts" | "credentials">>;
 
   constructor(journal: Journal, registry: AdapterRegistry, options: CoordinatorOptions) {
     if (typeof options.digestKey === "string" ? options.digestKey.length < 32 : options.digestKey.byteLength < 32) {
@@ -118,6 +224,7 @@ export class Coordinator {
     this.log = options.log ?? silentLogger;
     this.executor = options.executor ?? null;
     this.artifacts = options.artifacts ?? null;
+    this.credCfg = options.credentials ?? null;
     this.opts = {
       claimLeaseMs: options.claimLeaseMs ?? 30_000,
       defaultPlanTtlSeconds: options.defaultPlanTtlSeconds ?? 300,
@@ -129,6 +236,9 @@ export class Coordinator {
       defaultExecutionTimeoutMs: options.defaultExecutionTimeoutMs ?? 60_000,
       maxExecutionTimeoutMs: options.maxExecutionTimeoutMs ?? 15 * 60_000,
       cancelPollMs: options.cancelPollMs ?? 500,
+      repeatedDenialsThreshold: options.repeatedDenialsThreshold ?? 5,
+      repeatedDenialsWindowMs: options.repeatedDenialsWindowMs ?? 10 * 60_000,
+      onRepeatedDenials: options.onRepeatedDenials ?? "flag",
     };
   }
 
@@ -144,6 +254,193 @@ export class Coordinator {
     return this.journal.transaction(fn);
   }
 
+  /**
+   * Appends one activity row in its own transaction so a rolled-back policy check
+   * never drops a denied request (ADR 0010). Raw argument values are never persisted.
+   */
+  async recordActivity(input: RecordActivityInput): Promise<void> {
+    const nowMs = this.clock();
+    const at = this.iso(nowMs);
+    let arguments_digest: string | null = null;
+    let arguments_bytes: number | null = null;
+    if (input.arguments !== undefined) {
+      let serialized = "";
+      try {
+        serialized = JSON.stringify(input.arguments) ?? "";
+      } catch {
+        serialized = "[unserializable]";
+      }
+      arguments_bytes = Buffer.byteLength(serialized, "utf8");
+      try {
+        arguments_digest = keyedDigest(this.key, { v: 1, method: input.method, arguments: input.arguments });
+      } catch {
+        arguments_digest = keyedDigest(this.key, { v: 1, method: input.method, raw: serialized });
+      }
+    }
+    const resources = [...new Set((input.resources ?? []).filter((r): r is string => typeof r === "string" && r.length > 0))]
+      .slice(0, 16)
+      .map((r) => redactString(r, 2048));
+    const record: ActivityRecord = {
+      protocol_version: PROTOCOL_VERSION,
+      id: newId("act"),
+      at,
+      principal: input.principal,
+      method: input.method,
+      grant_id: input.grant_id ?? null,
+      task_id: input.task_id ?? null,
+      plan_id: input.plan_id ?? null,
+      operation_id: input.operation_id ?? null,
+      action_id: input.action_id ?? null,
+      resources,
+      arguments_digest,
+      arguments_bytes,
+      result: input.result,
+      error_code: input.error_code ?? null,
+      denial_reason: input.denial_reason ?? null,
+      flagged: input.flagged === true,
+      detail: input.detail ? redactString(input.detail, 512) : null,
+    };
+    try {
+      await this.tx(async (tx) => {
+        await tx.insertActivity(record);
+        if (record.result === "denied" && record.grant_id && record.method !== "principal.denials_repeated") {
+          const threshold = this.opts.repeatedDenialsThreshold;
+          const windowStart = this.iso(nowMs - this.opts.repeatedDenialsWindowMs);
+          const count = await tx.countRecentDenials(record.grant_id, record.principal, windowStart);
+          if (threshold > 0 && count >= threshold && count % threshold === 0) {
+            const flagDetail = `principal collected ${count} denials under grant ${record.grant_id} within ${Math.round(this.opts.repeatedDenialsWindowMs / 1000)}s`;
+            await tx.insertActivity({
+              protocol_version: PROTOCOL_VERSION,
+              id: newId("act"),
+              at,
+              principal: record.principal,
+              method: "principal.denials_repeated",
+              grant_id: record.grant_id,
+              task_id: record.task_id,
+              plan_id: null,
+              operation_id: null,
+              action_id: record.action_id,
+              resources: [],
+              arguments_digest: null,
+              arguments_bytes: null,
+              result: "denied",
+              error_code: record.error_code,
+              denial_reason: record.denial_reason,
+              flagged: true,
+              detail: redactString(flagDetail, 512),
+            });
+            this.log.warn("repeated denials detected", {
+              principal: record.principal,
+              grant_id: record.grant_id,
+              task_id: record.task_id,
+              count,
+              window_ms: this.opts.repeatedDenialsWindowMs,
+              action: this.opts.onRepeatedDenials,
+            });
+            if (this.opts.onRepeatedDenials === "suspend_task" && record.task_id) {
+              await tx.suspendTask(record.task_id, at, flagDetail);
+            }
+          }
+        }
+      });
+    } catch (e) {
+      this.log.warn("activity record write failed", { method: input.method, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  private async withActivity<T>(
+    principal: Principal,
+    method: string,
+    init: Partial<ActivityCtx>,
+    fn: (act: ActivityCtx) => Promise<T>,
+  ): Promise<T> {
+    const act: ActivityCtx = {
+      grant_id: init.grant_id ?? null,
+      task_id: init.task_id ?? null,
+      plan_id: init.plan_id ?? null,
+      operation_id: init.operation_id ?? null,
+      action_id: init.action_id ?? null,
+      resources: init.resources ? [...init.resources] : [],
+      arguments: init.arguments,
+    };
+    try {
+      const res = await fn(act);
+      await this.recordActivity({
+        principal: principal.id,
+        method,
+        grant_id: act.grant_id,
+        task_id: act.task_id,
+        plan_id: act.plan_id,
+        operation_id: act.operation_id,
+        action_id: act.action_id,
+        resources: act.resources,
+        arguments: act.arguments,
+        result: "allowed",
+      });
+      return res;
+    } catch (e) {
+      const err = e instanceof VapError ? e : null;
+      const rawReason = act.denial_reason ?? err?.details?.denial_reason;
+      const inferredReason: DenialReason | null =
+        typeof rawReason === "string" && (DENIAL_REASONS as readonly string[]).includes(rawReason)
+          ? (rawReason as DenialReason)
+          : err?.code === "CREDENTIAL_REVOKED"
+            ? "credential_revoked"
+            : err?.code === "CREDENTIAL_INVALID" || err?.code === "ISSUER_UNTRUSTED"
+              ? "credential_invalid"
+              : null;
+      const isDenied =
+        inferredReason !== null ||
+        err?.code === "FORBIDDEN" ||
+        err?.code === "APPROVAL_REQUIRED" ||
+        err?.code === "LIMIT_EXCEEDED" ||
+        err?.code === "CREDENTIAL_INVALID" ||
+        err?.code === "ISSUER_UNTRUSTED" ||
+        err?.code === "CREDENTIAL_REVOKED";
+      await this.recordActivity({
+        principal: principal.id,
+        method,
+        grant_id: act.grant_id,
+        task_id: act.task_id,
+        plan_id: act.plan_id,
+        operation_id: act.operation_id,
+        action_id: act.action_id,
+        resources: act.resources,
+        arguments: act.arguments,
+        result: isDenied ? "denied" : "error",
+        error_code: err?.code ?? "INTERNAL",
+        denial_reason: inferredReason,
+        detail: err ? err.message : "internal error",
+      });
+      throw e;
+    }
+  }
+
+  async listActivity(
+    p: Principal,
+    filter: { task_id?: string; grant_id?: string; principal?: string; flagged?: boolean; result?: ActivityResult; limit?: number } = {},
+  ): Promise<ActivityRecord[]> {
+    const privileged = hasRole(p, "operator") || hasRole(p, "viewer");
+    if (!privileged && filter.principal && filter.principal !== p.id) {
+      throw new VapError("FORBIDDEN", "operator or viewer role required to view another principal's activity");
+    }
+    return this.tx(async (tx) => {
+      if (!privileged && filter.task_id) {
+        const task = await tx.getTask(filter.task_id);
+        if (!task || task.owner !== p.id) throw new VapError("NOT_FOUND", "task not found");
+      }
+      const q: ActivityFilter = {
+        principal: privileged ? filter.principal : p.id,
+        grant_id: filter.grant_id,
+        task_id: filter.task_id,
+        flagged: filter.flagged,
+        result: filter.result,
+        limit: Math.min(Math.max(filter.limit ?? 100, 1), 500),
+      };
+      return tx.listActivity(q);
+    });
+  }
+
   private ctx(principal: string, taskId: string, operationId: string | null, deadlineMs: number, allowedTargets: string[], signal?: AbortSignal): AdapterContext {
     return {
       principal,
@@ -154,6 +451,508 @@ export class Coordinator {
       allowedTargets,
       log: this.log.child({ operation_id: operationId, task_id: taskId }),
     };
+  }
+
+  // ---------------------------------------------------------------- verifiable permissions (ADR 0009)
+
+  get issuerUrl(): string | null {
+    return this.credCfg?.issuerUrl ? normalizeIssuerUrl(this.credCfg.issuerUrl) : null;
+  }
+
+  get jwksUri(): string | null {
+    return this.issuerUrl ? defaultJwksUrl(this.issuerUrl) : null;
+  }
+
+  get statusUri(): string | null {
+    return this.issuerUrl ? defaultStatusUrl(this.issuerUrl) : null;
+  }
+
+  jwks(): JwksDocument {
+    const keys: PublicJwk[] = [];
+    if (this.credCfg?.signingKey) keys.push(this.credCfg.signingKey.publicJwk);
+    if (this.credCfg?.retiredPublicKeys) keys.push(...this.credCfg.retiredPublicKeys);
+    return buildJwks(keys);
+  }
+
+  private requireSigning(): { signingKey: SigningKey; issuerUrl: string } {
+    if (!this.credCfg?.signingKey || !this.credCfg.issuerUrl) {
+      throw new VapError("CAPABILITY_UNAVAILABLE", "deployment signing key and VAP_ISSUER_URL are not configured");
+    }
+    return { signingKey: this.credCfg.signingKey, issuerUrl: normalizeIssuerUrl(this.credCfg.issuerUrl) };
+  }
+
+  private trustedIssuersMap(includeSelfForDelegate = false): Map<string, TrustedIssuerConfig> {
+    const map = new Map<string, TrustedIssuerConfig>();
+    for (const cfg of this.credCfg?.trustedIssuers ?? []) {
+      map.set(normalizeIssuerUrl(cfg.issuer), cfg);
+    }
+    if (includeSelfForDelegate && this.credCfg?.issuerUrl && this.credCfg.signingKey) {
+      const selfIss = normalizeIssuerUrl(this.credCfg.issuerUrl);
+      if (!map.has(selfIss)) {
+        map.set(selfIss, {
+          issuer: selfIss,
+          jwks_url: defaultJwksUrl(selfIss),
+          status_url: defaultStatusUrl(selfIss),
+          cap: {
+            max_risk_ceiling: 3,
+            allowed_actions: ["*"],
+            allowed_targets: ["issue://*", "cli://*", "workspace://*", "http://*", "https://*", "browser://*"],
+          },
+        });
+      }
+    }
+    return map;
+  }
+
+  private async resolveIssuerJwks(issuer: string, jwksUrl: string, kid: string): Promise<JwksDocument> {
+    const normIss = normalizeIssuerUrl(issuer);
+    if (this.issuerUrl && normIss === this.issuerUrl) {
+      return this.jwks();
+    }
+    if (!this.credCfg?.resolver) {
+      throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `no credential resolver configured to fetch JWKS for ${normIss}`);
+    }
+    return this.credCfg.resolver.fetchJwks(normIss, jwksUrl, kid);
+  }
+
+  private async resolveIssuerStatusList(issuer: string, statusUrl: string): Promise<string> {
+    const normIss = normalizeIssuerUrl(issuer);
+    if (this.issuerUrl && normIss === this.issuerUrl) {
+      return this.signedStatusList();
+    }
+    if (!this.credCfg?.resolver) {
+      throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `no credential resolver configured to fetch status list for ${normIss}`);
+    }
+    return this.credCfg.resolver.fetchStatusList(normIss, statusUrl);
+  }
+
+  /**
+   * The signed revocation status list (`typ: vap-status+jwt`). The list is served without
+   * authentication, so it is reused for up to STATUS_LIST_CACHE_MS and built at most once at a
+   * time; a revocation in this process invalidates it at once. Other processes (another API
+   * replica, the worker) see a revocation within the cache age; receivers cache longer anyway.
+   */
+  async signedStatusList(): Promise<string> {
+    const { signingKey } = this.requireSigning();
+    const nowMs = this.clock();
+    const gen = this.statusListGeneration;
+    const cached = this.statusListCache;
+    if (cached && cached.gen === gen && cached.kid === signingKey.kid && nowMs >= cached.at && nowMs - cached.at < STATUS_LIST_CACHE_MS) {
+      return cached.jws;
+    }
+    const pending = this.statusListPending;
+    if (pending && pending.gen === gen && pending.kid === signingKey.kid) return pending.promise;
+    const promise = this.buildStatusList(signingKey, nowMs).then((jws) => {
+      if (this.statusListGeneration === gen) this.statusListCache = { jws, at: nowMs, gen, kid: signingKey.kid };
+      return jws;
+    });
+    this.statusListPending = { promise, gen, kid: signingKey.kid };
+    try {
+      return await promise;
+    } finally {
+      if (this.statusListPending?.promise === promise) this.statusListPending = null;
+    }
+  }
+
+  /** Drops the cached status list so the next request reflects a revocation made here. */
+  private invalidateStatusList(): void {
+    this.statusListGeneration++;
+    this.statusListCache = null;
+  }
+
+  private async buildStatusList(signingKey: SigningKey, nowMs: number): Promise<string> {
+    const issuerUrl = this.requireSigning().issuerUrl;
+    const nowSec = Math.floor(nowMs / 1000);
+    const ttl = this.credCfg?.statusTtlSeconds ?? DEFAULT_STATUS_TTL_SECONDS;
+    const rows = await this.tx((tx) => tx.listActiveRevokedCredentials(this.iso(nowMs), STATUS_LIST_MAX_ENTRIES + 1));
+    if (rows.length > STATUS_LIST_MAX_ENTRIES) {
+      // A truncated list would silently un-revoke credentials; publish nothing so verifiers fail closed.
+      this.log.error("revocation status list exceeds its maximum size; refusing to publish a truncated list", {
+        max_entries: STATUS_LIST_MAX_ENTRIES,
+      });
+      throw new VapError("UNAVAILABLE", `more than ${STATUS_LIST_MAX_ENTRIES} unexpired credentials are revoked; the status list cannot be published`);
+    }
+    return signStatusList(
+      {
+        iss: issuerUrl,
+        iat: nowSec,
+        exp: nowSec + ttl,
+        revoked: rows.map((r) => ({ jti: r.jti, exp: Math.floor(Date.parse(r.expires_at) / 1000) })),
+      },
+      signingKey,
+    );
+  }
+
+  /**
+   * Checks live/cached revocation status and expiry for every link backing a credential grant.
+   * MUST always be called OUTSIDE any database transaction.
+   */
+  async checkGrantCredentialStatus(grant: Grant): Promise<void> {
+    if (grant.source?.kind !== "credential") return;
+    const nowSec = Math.floor(this.clock() / 1000);
+    const tol = this.credCfg?.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS;
+    const trustMap = this.trustedIssuersMap(false);
+    for (const link of grant.source.links) {
+      if (nowSec - tol >= link.exp) {
+        throw new VapError("CREDENTIAL_INVALID", `backing credential ${link.jti} has expired`, {
+          details: { denial_reason: "credential_invalid", jti: link.jti },
+        });
+      }
+      const normIss = normalizeIssuerUrl(link.iss);
+      const cfg = trustMap.get(normIss);
+      if (!cfg) {
+        throw new VapError("ISSUER_UNTRUSTED", `backing credential issuer ${normIss} is no longer trusted`, {
+          details: { denial_reason: "credential_invalid", issuer: normIss },
+        });
+      }
+      const jwksUrl = cfg.jwks_url ?? defaultJwksUrl(normIss);
+      const statusUrl = cfg.status_url ?? defaultStatusUrl(normIss);
+      let statusJws: string;
+      try {
+        statusJws = await this.resolveIssuerStatusList(normIss, statusUrl);
+      } catch (e) {
+        if (e instanceof VapError) throw e;
+        throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `unable to verify revocation status for ${normIss}`, { cause: e });
+      }
+      // Pass the status list's kid so a key the cached JWKS lacks (after rotation) is refetched.
+      let statusKid = "";
+      try {
+        const kid = decodeJwsParts(statusJws).header.kid;
+        if (typeof kid === "string") statusKid = kid;
+      } catch {
+        // verifyStatusList reports the malformed list below.
+      }
+      let jwks: JwksDocument;
+      try {
+        jwks = await this.resolveIssuerJwks(normIss, jwksUrl, statusKid);
+      } catch (e) {
+        if (e instanceof VapError) throw e;
+        throw new VapError("CREDENTIAL_STATUS_UNAVAILABLE", `unable to fetch JWKS for ${normIss}`, { cause: e });
+      }
+      const { revokedJtis } = await verifyStatusList(statusJws, normIss, jwks, nowSec, tol);
+      if (revokedJtis.has(link.jti)) {
+        throw new VapError("CREDENTIAL_REVOKED", `backing credential ${link.jti} from ${normIss} has been revoked`, {
+          details: { denial_reason: "credential_revoked", jti: link.jti, issuer: normIss },
+        });
+      }
+    }
+  }
+
+  /** Operator-only: mints a root Ed25519 grant credential from an existing local grant. */
+  async mintCredential(operator: Principal, grantId: string, req: CredentialMintRequest): Promise<CredentialMintResponse> {
+    return this.withActivity(operator, "credential.mint", { grant_id: grantId }, async () => {
+      this.requireRole(operator, "operator");
+      const { signingKey, issuerUrl } = this.requireSigning();
+      const nowMs = this.clock();
+      const nowSec = Math.floor(nowMs / 1000);
+      const nowIso = this.iso(nowMs);
+
+      const grant = await this.tx((tx) => tx.getGrant(grantId));
+      if (!grant) throw new VapError("NOT_FOUND", "grant not found");
+      if (grant.revoked_at !== null) {
+        throw new VapError("FORBIDDEN", "cannot mint credential from a revoked grant", { details: { denial_reason: "grant_revoked" } });
+      }
+      const grantExpSec = Math.floor(Date.parse(grant.expires_at) / 1000);
+      if (grantExpSec <= nowSec) {
+        throw new VapError("FORBIDDEN", "cannot mint credential from an expired grant", { details: { denial_reason: "grant_expired" } });
+      }
+
+      const grantScope: CredentialScope = {
+        allowed_actions: [...grant.allowed_actions],
+        allowed_targets: [...grant.allowed_targets],
+        risk_ceiling: grant.risk_ceiling,
+        preauthorized_actions: [...grant.preauthorized_actions],
+        max_items_per_operation: grant.limits.max_items_per_operation,
+        max_cost: grant.limits.max_cost ?? null,
+      };
+      const requestedScope: CredentialScope = req.scope
+        ? {
+            allowed_actions: req.scope.allowed_actions ?? grantScope.allowed_actions,
+            allowed_targets: req.scope.allowed_targets ?? grantScope.allowed_targets,
+            risk_ceiling: req.scope.risk_ceiling ?? grantScope.risk_ceiling,
+            preauthorized_actions: req.scope.preauthorized_actions ?? grantScope.preauthorized_actions,
+            max_items_per_operation:
+              req.scope.max_items_per_operation !== undefined ? req.scope.max_items_per_operation : grantScope.max_items_per_operation,
+            max_cost: req.scope.max_cost !== undefined ? req.scope.max_cost : grantScope.max_cost,
+          }
+        : grantScope;
+
+      const violations = checkScopeNarrows(requestedScope, grantScope);
+      if (violations.length > 0) {
+        throw new VapError("CREDENTIAL_INVALID", `credential scope exceeds grant: ${violations.join("; ")}`);
+      }
+
+      const ttl = Math.min(req.expires_in_seconds ?? DEFAULT_CREDENTIAL_TTL_SECONDS, MAX_CREDENTIAL_TTL_SECONDS);
+      const expSec = Math.min(nowSec + ttl, grantExpSec);
+      if (expSec <= nowSec) {
+        throw new VapError("FORBIDDEN", "grant expires too soon to mint a credential", { details: { denial_reason: "grant_expired" } });
+      }
+
+      const maxDepth = req.max_delegation_depth ?? 0;
+      const audience = normalizeIssuerUrl(req.audience);
+      const jti = newId("crd");
+      const claims: GrantCredentialClaims = {
+        iss: issuerUrl,
+        sub: grant.principal,
+        aud: audience,
+        iat: nowSec,
+        nbf: nowSec,
+        exp: expSec,
+        jti,
+        vap: {
+          authorized_by: operator.id,
+          scope: requestedScope,
+          max_delegation_depth: maxDepth,
+          parent: null,
+          status: defaultStatusUrl(issuerUrl),
+        },
+      };
+
+      const token = mintGrantCredential(claims, signingKey);
+      const digest = jwsDigest(token);
+      const chainDigest = computeChainDigest([digest]);
+      const expiresAt = new Date(expSec * 1000).toISOString();
+
+      await this.tx((tx) =>
+        tx.insertIssuedCredential({
+          jti,
+          grant_id: grant.id,
+          issuer: issuerUrl,
+          subject: grant.principal,
+          audience,
+          authorized_by: operator.id,
+          parent_jti: null,
+          parent_issuer: null,
+          parent_digest: null,
+          chain_digest: chainDigest,
+          max_delegation_depth: maxDepth,
+          expires_at: expiresAt,
+          revoked_at: null,
+          created_at: nowIso,
+        }),
+      );
+
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        jti,
+        grant_id: grant.id,
+        issuer: issuerUrl,
+        subject: grant.principal,
+        audience,
+        expires_at: expiresAt,
+        max_delegation_depth: maxDepth,
+        credential: token,
+        chain: [token],
+        chain_digest: chainDigest,
+      };
+    });
+  }
+
+  /**
+   * Verifies a presented credential chain (outside any DB transaction), intersects its scope with
+   * configured trust caps, and creates a local credential-backed grant for the caller.
+   */
+  async acceptCredential(caller: Principal, req: CredentialAcceptRequest): Promise<CredentialAcceptResponse> {
+    return this.withActivity(caller, "credential.accept", {}, async (act) => {
+      // A credential grants authority to an existing agent; it never confers the agent role.
+      this.requireRole(caller, "agent");
+      if (!this.issuerUrl) {
+        throw new VapError("CAPABILITY_UNAVAILABLE", "VAP_ISSUER_URL is not configured for accepting credentials");
+      }
+      const nowSec = Math.floor(this.clock() / 1000);
+      const verified = await verifyCredentialChain(req.chain, {
+        trustedIssuers: this.trustedIssuersMap(false),
+        expectedAudience: this.issuerUrl,
+        expectedSubject: caller.id,
+        resolveJwks: (issuer, jwksUrl, kid) => this.resolveIssuerJwks(issuer, jwksUrl, kid),
+        resolveStatusList: (issuer, statusUrl) => this.resolveIssuerStatusList(issuer, statusUrl),
+        nowSec,
+        clockToleranceSec: this.credCfg?.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS,
+      });
+
+      const grant: Grant = {
+        protocol_version: PROTOCOL_VERSION,
+        id: newId("grt"),
+        principal: caller.id,
+        allowed_actions: verified.effectiveScope.allowed_actions,
+        allowed_targets: verified.effectiveScope.allowed_targets,
+        risk_ceiling: verified.effectiveScope.risk_ceiling,
+        preauthorized_actions: verified.effectiveScope.preauthorized_actions,
+        limits: {
+          max_operations: null,
+          max_items_per_operation: verified.effectiveScope.max_items_per_operation,
+          max_concurrent_operations: null,
+          ...(verified.effectiveScope.max_cost ? { max_cost: verified.effectiveScope.max_cost } : {}),
+        },
+        expires_at: verified.expiresAt,
+        revocation_revision: 0,
+        revoked_at: null,
+        issuer: verified.links[0].claims.vap.authorized_by,
+        created_at: this.iso(),
+        source: {
+          kind: "credential",
+          chain_digest: verified.chainDigest,
+          issuers: verified.issuers,
+          jtis: verified.jtis,
+          links: verified.links.map((l) => l.summary),
+        },
+      };
+
+      await this.tx((tx) => tx.insertGrant(grant));
+      act.grant_id = grant.id;
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        grant,
+        chain_digest: verified.chainDigest,
+      };
+    });
+  }
+
+  /**
+   * Mints a narrower child credential link from a presented chain belonging to the caller.
+   * Verification of the parent chain runs outside any DB transaction.
+   */
+  async delegateCredential(caller: Principal, req: CredentialDelegateRequest): Promise<CredentialDelegateResponse> {
+    return this.withActivity(caller, "credential.delegate", {}, async () => {
+      this.requireRole(caller, "agent");
+      const { signingKey, issuerUrl } = this.requireSigning();
+      const nowMs = this.clock();
+      const nowSec = Math.floor(nowMs / 1000);
+      const nowIso = this.iso(nowMs);
+
+      const lastToken = req.chain[req.chain.length - 1];
+      if (!lastToken) throw new VapError("CREDENTIAL_INVALID", "delegation chain must be non-empty");
+      const trustMap = this.trustedIssuersMap(true);
+
+      let parentExpectedAud = issuerUrl;
+      try {
+        const parts = lastToken.split(".");
+        if (parts.length === 3) {
+          const parsed = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as { iss?: unknown; aud?: unknown };
+          if (typeof parsed.iss === "string" && normalizeIssuerUrl(parsed.iss) === issuerUrl && typeof parsed.aud === "string") {
+            parentExpectedAud = normalizeIssuerUrl(parsed.aud);
+          }
+        }
+      } catch {
+        // verifyCredentialChain will report CREDENTIAL_INVALID
+      }
+
+      const verified = await verifyCredentialChain(req.chain, {
+        trustedIssuers: trustMap,
+        expectedAudience: parentExpectedAud,
+        expectedSubject: caller.id,
+        resolveJwks: (issuer, jwksUrl, kid) => this.resolveIssuerJwks(issuer, jwksUrl, kid),
+        resolveStatusList: (issuer, statusUrl) => this.resolveIssuerStatusList(issuer, statusUrl),
+        nowSec,
+        clockToleranceSec: this.credCfg?.clockToleranceSeconds ?? DEFAULT_CLOCK_TOLERANCE_SECONDS,
+      });
+
+      const leaf = verified.leaf;
+      if (leaf.claims.vap.max_delegation_depth < 1) {
+        throw new VapError("CREDENTIAL_INVALID", "parent credential does not permit delegation (max_delegation_depth is 0)");
+      }
+      const childDepth = req.max_delegation_depth ?? leaf.claims.vap.max_delegation_depth - 1;
+      if (childDepth < 0 || childDepth >= leaf.claims.vap.max_delegation_depth) {
+        throw new VapError(
+          "CREDENTIAL_INVALID",
+          `delegated max_delegation_depth (${childDepth}) must be strictly less than parent (${leaf.claims.vap.max_delegation_depth})`,
+        );
+      }
+
+      const parentScope = leaf.claims.vap.scope;
+      const childScope: CredentialScope = req.scope
+        ? {
+            allowed_actions: req.scope.allowed_actions ?? parentScope.allowed_actions,
+            allowed_targets: req.scope.allowed_targets ?? parentScope.allowed_targets,
+            risk_ceiling: req.scope.risk_ceiling ?? parentScope.risk_ceiling,
+            preauthorized_actions: req.scope.preauthorized_actions ?? parentScope.preauthorized_actions,
+            max_items_per_operation:
+              req.scope.max_items_per_operation !== undefined ? req.scope.max_items_per_operation : parentScope.max_items_per_operation,
+            max_cost: req.scope.max_cost !== undefined ? req.scope.max_cost : parentScope.max_cost,
+          }
+        : parentScope;
+
+      const violations = checkScopeNarrows(childScope, parentScope);
+      if (violations.length > 0) {
+        throw new VapError("CREDENTIAL_INVALID", `delegated scope widens parent scope: ${violations.join("; ")}`);
+      }
+
+      const ttl = Math.min(req.expires_in_seconds ?? DEFAULT_CREDENTIAL_TTL_SECONDS, MAX_CREDENTIAL_TTL_SECONDS);
+      const expSec = Math.min(nowSec + ttl, leaf.claims.exp);
+      if (expSec <= nowSec) {
+        throw new VapError("CREDENTIAL_INVALID", "parent credential expires too soon to delegate");
+      }
+
+      const audience = normalizeIssuerUrl(req.audience);
+      const jti = newId("crd");
+      const childClaims: GrantCredentialClaims = {
+        iss: issuerUrl,
+        sub: req.subject,
+        aud: audience,
+        iat: nowSec,
+        nbf: nowSec,
+        exp: expSec,
+        jti,
+        vap: {
+          authorized_by: caller.id,
+          scope: childScope,
+          max_delegation_depth: childDepth,
+          parent: {
+            iss: leaf.summary.iss,
+            jti: leaf.summary.jti,
+            digest: leaf.digest,
+          },
+          status: defaultStatusUrl(issuerUrl),
+        },
+      };
+
+      const childToken = mintGrantCredential(childClaims, signingKey);
+      const newChain = [...req.chain, childToken];
+      const chainDigest = computeChainDigestFromTokens(newChain);
+      const expiresAt = new Date(expSec * 1000).toISOString();
+
+      await this.tx((tx) =>
+        tx.insertIssuedCredential({
+          jti,
+          grant_id: null,
+          issuer: issuerUrl,
+          subject: req.subject,
+          audience,
+          authorized_by: caller.id,
+          parent_jti: leaf.summary.jti,
+          parent_issuer: leaf.summary.iss,
+          parent_digest: leaf.digest,
+          chain_digest: chainDigest,
+          max_delegation_depth: childDepth,
+          expires_at: expiresAt,
+          revoked_at: null,
+          created_at: nowIso,
+        }),
+      );
+
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        jti,
+        issuer: issuerUrl,
+        subject: req.subject,
+        audience,
+        expires_at: expiresAt,
+        max_delegation_depth: childDepth,
+        credential: childToken,
+        chain: newChain,
+        chain_digest: chainDigest,
+      };
+    });
+  }
+
+  /** Revokes one issued credential by jti (operator-only; takes effect on the next status list). */
+  async revokeIssuedCredential(operator: Principal, jti: string): Promise<boolean> {
+    return this.withActivity(operator, "credential.revoke", {}, async () => {
+      this.requireRole(operator, "operator");
+      const revoked = await this.tx((tx) => tx.revokeIssuedCredential(jti, this.iso()));
+      this.invalidateStatusList();
+      return revoked;
+    });
   }
 
   // ---------------------------------------------------------------- read authorization
@@ -171,7 +970,7 @@ export class Coordinator {
     return p.id === ownerId || hasRole(p, "operator");
   }
 
-  private requireRole(p: Principal, role: "operator" | "approver"): void {
+  private requireRole(p: Principal, role: "agent" | "operator" | "approver"): void {
     if (!hasRole(p, role)) throw new VapError("FORBIDDEN", `${role} role required`);
   }
 
@@ -244,7 +1043,7 @@ export class Coordinator {
    */
   async revokeGrant(operator: Principal, id: string): Promise<Grant> {
     this.requireRole(operator, "operator");
-    return this.tx(async (tx) => {
+    const revoked = await this.tx(async (tx) => {
       const g = await tx.revokeGrant(id, this.iso());
       if (!g) throw new VapError("NOT_FOUND", "grant not found");
       for (const op of await tx.listRunningOperationsForGrant(id)) {
@@ -260,6 +1059,9 @@ export class Coordinator {
       }
       return g;
     });
+    // Credentials minted from the grant are revoked with it (journal); publish that at once.
+    this.invalidateStatusList();
+    return revoked;
   }
 
   async setPrincipalRoles(operator: Principal, subject: string, roles: Principal["roles"]): Promise<void> {
@@ -288,31 +1090,75 @@ export class Coordinator {
   }
 
   async openTask(p: Principal, req: TaskCreateRequest): Promise<Task> {
-    this.validateChecks(req.required_checks);
-    return this.tx(async (tx) => {
-      const grant = await tx.getGrant(req.grant_id);
-      if (!grant || grant.principal !== p.id) throw new VapError("NOT_FOUND", "grant not found for this principal");
-      if (grant.revoked_at !== null || Date.parse(grant.expires_at) <= this.clock()) throw new VapError("FORBIDDEN", "grant is revoked or expired");
-      const problems = scopeWithinGrant(req.scope, grant);
-      if (problems.length > 0) throw new VapError("FORBIDDEN", "task scope exceeds the grant", { details: { problems } });
-      const now = this.iso();
-      const task: Task = {
-        protocol_version: PROTOCOL_VERSION,
-        id: newId("tsk"),
-        contract_revision: 1,
-        goal: req.goal,
-        owner: p.id,
-        grant_id: grant.id,
-        scope: req.scope,
-        requirements: req.requirements ?? [],
-        assumptions: req.assumptions ?? [],
-        required_checks: req.required_checks.map((c) => ({ scope: "single" as const, provenance: "user" as const, ...c })),
-        created_at: now,
-        revised_at: now,
-      };
-      if (req.extensions) task.extensions = req.extensions;
-      await tx.insertTask(task);
-      return task;
+    return this.withActivity(p, "task.open", { grant_id: req.grant_id, resources: req.scope.resources }, async (act) => {
+      this.validateChecks(req.required_checks);
+      const grantHead = await this.tx((tx) => tx.getGrant(req.grant_id));
+      if (grantHead && grantHead.principal === p.id && grantHead.source?.kind === "credential") {
+        await this.checkGrantCredentialStatus(grantHead);
+      }
+      return this.tx(async (tx) => {
+        const grant = await tx.getGrant(req.grant_id);
+        if (!grant) throw new VapError("NOT_FOUND", "grant not found for this principal");
+        if (grant.principal !== p.id) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "grant not found for this principal");
+        }
+        if (grant.revoked_at !== null) {
+          throw new VapError("FORBIDDEN", "grant is revoked or expired", { details: { denial_reason: "grant_revoked" } });
+        }
+        if (Date.parse(grant.expires_at) <= this.clock()) {
+          throw new VapError("FORBIDDEN", "grant is revoked or expired", { details: { denial_reason: "grant_expired" } });
+        }
+        const scopeCheck = checkScopeWithinGrant(req.scope, grant);
+        if (scopeCheck.problems.length > 0) {
+          throw new VapError("FORBIDDEN", "task scope exceeds the grant", {
+            details: { problems: scopeCheck.problems, denial_reason: scopeCheck.denialReasons[0], denial_reasons: scopeCheck.denialReasons },
+          });
+        }
+        if (req.max_cost && grant.limits.max_cost) {
+          const problem = costWithinLimit(req.max_cost, grant.limits.max_cost);
+          if (problem) {
+            throw new VapError("FORBIDDEN", `task max_cost exceeds grant max_cost: ${problem}`, {
+              details: { denial_reason: "cost_budget_exceeded" },
+            });
+          }
+        }
+        const now = this.iso();
+        const task: Task = {
+          protocol_version: PROTOCOL_VERSION,
+          id: newId("tsk"),
+          contract_revision: 1,
+          goal: req.goal,
+          owner: p.id,
+          grant_id: grant.id,
+          scope: req.scope,
+          requirements: req.requirements ?? [],
+          assumptions: req.assumptions ?? [],
+          required_checks: req.required_checks.map((c) => ({ scope: "single" as const, provenance: "user" as const, ...c })),
+          created_at: now,
+          revised_at: now,
+        };
+        if (req.max_cost !== undefined) task.max_cost = req.max_cost;
+        if (req.extensions) task.extensions = req.extensions;
+        await tx.insertTask(task);
+        act.task_id = task.id;
+        return task;
+      });
+    });
+  }
+
+  async resumeTask(operator: Principal, id: string, note: string | null = null): Promise<Task> {
+    return this.withActivity(operator, "task.resume", { task_id: id }, async (act) => {
+      this.requireRole(operator, "operator");
+      return this.tx(async (tx) => {
+        const cur = await tx.getTask(id);
+        if (!cur) throw new VapError("NOT_FOUND", "task not found");
+        act.grant_id = cur.grant_id;
+        const resumed = await tx.resumeTask(id);
+        if (!resumed) throw new VapError("NOT_FOUND", "task not found");
+        this.log.info("task resumed", { task_id: id, operator: operator.id, note: note ? redactString(note, 512) : null });
+        return resumed;
+      });
     });
   }
 
@@ -328,64 +1174,73 @@ export class Coordinator {
    * requirements: an agent may propose checks but not weaken the user's requirements.
    */
   async reviseTask(p: Principal, id: string, req: TaskReviseRequest): Promise<Task> {
-    const isOperator = hasRole(p, "operator");
-    return this.tx(async (tx) => {
-      const cur = await tx.getTask(id);
-      if (!cur || !this.canRead(p, cur.owner)) throw new VapError("NOT_FOUND", "task not found");
-      if (cur.owner !== p.id && !isOperator) throw new VapError("FORBIDDEN", "only the task owner or an operator can revise a task");
-      if (cur.contract_revision !== req.expected_revision) {
-        throw new VapError("CONFLICT", `task is at revision ${cur.contract_revision}, not ${req.expected_revision}`);
-      }
-      let checks = cur.required_checks;
-      if (req.required_checks) {
-        const incoming = req.required_checks.map((c) => {
-          const existing = cur.required_checks.find((e) => e.id === c.id);
-          if (existing) return { scope: "single" as const, ...c, provenance: existing.provenance };
-          return { scope: "single" as const, ...c, provenance: isOperator ? (c.provenance ?? "operator") : ("agent" as const) };
-        });
-        this.validateChecks(incoming);
-        if (!isOperator) {
-          for (const e of cur.required_checks) {
-            if (e.provenance === "agent") continue;
-            const n = incoming.find((c) => c.id === e.id);
-            if (!n || canonicalize(n) !== canonicalize(e)) {
-              throw new VapError("FORBIDDEN", `check ${e.id} has ${e.provenance} provenance and can only be changed or removed by an operator`);
-            }
-          }
+    return this.withActivity(p, "task.revise", { task_id: id }, async (act) => {
+      const isOperator = hasRole(p, "operator");
+      return this.tx(async (tx) => {
+        const cur = await tx.getTask(id);
+        if (!cur) throw new VapError("NOT_FOUND", "task not found");
+        act.grant_id = cur.grant_id;
+        if (!this.canRead(p, cur.owner)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "task not found");
         }
-        checks = incoming;
-      }
-      let requirements = cur.requirements;
-      if (req.requirements) {
-        if (!isOperator) {
-          for (const r of cur.requirements) {
-            if (r.provenance === "agent") continue;
-            const n = req.requirements.find((x) => x.id === r.id);
-            if (!n || n.text !== r.text || n.provenance !== r.provenance) {
-              throw new VapError("FORBIDDEN", `requirement ${r.id} can only be changed or removed by an operator`);
+        if (cur.owner !== p.id && !isOperator) {
+          throw new VapError("FORBIDDEN", "only the task owner or an operator can revise a task", { details: { denial_reason: "principal_mismatch" } });
+        }
+        if (cur.contract_revision !== req.expected_revision) {
+          throw new VapError("CONFLICT", `task is at revision ${cur.contract_revision}, not ${req.expected_revision}`);
+        }
+        let checks = cur.required_checks;
+        if (req.required_checks) {
+          const incoming = req.required_checks.map((c) => {
+            const existing = cur.required_checks.find((e) => e.id === c.id);
+            if (existing) return { scope: "single" as const, ...c, provenance: existing.provenance };
+            return { scope: "single" as const, ...c, provenance: isOperator ? (c.provenance ?? "operator") : ("agent" as const) };
+          });
+          this.validateChecks(incoming);
+          if (!isOperator) {
+            for (const e of cur.required_checks) {
+              if (e.provenance === "agent") continue;
+              const n = incoming.find((c) => c.id === e.id);
+              if (!n || canonicalize(n) !== canonicalize(e)) {
+                throw new VapError("FORBIDDEN", `check ${e.id} has ${e.provenance} provenance and can only be changed or removed by an operator`);
+              }
             }
           }
-          // Stored provenance is authoritative: an agent cannot relabel its own statements.
-          requirements = req.requirements.map((r) => {
-            const existing = cur.requirements.find((x) => x.id === r.id);
-            return { ...r, provenance: existing ? existing.provenance : ("agent" as const) };
-          });
-        } else requirements = req.requirements;
-      }
-      if (req.goal !== undefined && req.goal !== cur.goal && !isOperator) {
-        throw new VapError("FORBIDDEN", "only an operator can change a task goal");
-      }
-      const next: Task = {
-        ...cur,
-        contract_revision: cur.contract_revision + 1,
-        goal: req.goal ?? cur.goal,
-        requirements,
-        assumptions: req.assumptions ?? cur.assumptions,
-        required_checks: checks,
-        revised_at: this.iso(),
-      };
-      if (!(await tx.reviseTask(next, cur.contract_revision))) throw new VapError("CONFLICT", "task was revised concurrently");
-      return next;
+          checks = incoming;
+        }
+        let requirements = cur.requirements;
+        if (req.requirements) {
+          if (!isOperator) {
+            for (const r of cur.requirements) {
+              if (r.provenance === "agent") continue;
+              const n = req.requirements.find((x) => x.id === r.id);
+              if (!n || n.text !== r.text || n.provenance !== r.provenance) {
+                throw new VapError("FORBIDDEN", `requirement ${r.id} can only be changed or removed by an operator`);
+              }
+            }
+            // Stored provenance is authoritative: an agent cannot relabel its own statements.
+            requirements = req.requirements.map((r) => {
+              const existing = cur.requirements.find((x) => x.id === r.id);
+              return { ...r, provenance: existing ? existing.provenance : ("agent" as const) };
+            });
+          } else requirements = req.requirements;
+        }
+        if (req.goal !== undefined && req.goal !== cur.goal && !isOperator) {
+          throw new VapError("FORBIDDEN", "only an operator can change a task goal");
+        }
+        const next: Task = {
+          ...cur,
+          contract_revision: cur.contract_revision + 1,
+          goal: req.goal ?? cur.goal,
+          requirements,
+          assumptions: req.assumptions ?? cur.assumptions,
+          required_checks: checks,
+          revised_at: this.iso(),
+        };
+        if (!(await tx.reviseTask(next, cur.contract_revision))) throw new VapError("CONFLICT", "task was revised concurrently");
+        return next;
+      });
     });
   }
 
@@ -399,67 +1254,182 @@ export class Coordinator {
     });
   }
 
+  async taskLineage(p: Principal, id: string, format: LineageFormat = "prov", opts: { signed?: boolean } = {}): Promise<LineageResponse> {
+    if (format !== "prov" && format !== "mermaid") {
+      throw new VapError("INVALID_ARGUMENT", `unsupported lineage format ${String(format)}; expected prov or mermaid`);
+    }
+    if (opts.signed && format !== "prov") {
+      throw new VapError("INVALID_ARGUMENT", "signed lineage export is only supported for format=prov");
+    }
+    const signing = opts.signed ? this.requireSigning() : null;
+    return this.withActivity(p, "task.lineage", { task_id: id }, async (act) => {
+      const input = await this.tx(async (tx): Promise<TaskLineageInput> => {
+        const task = await tx.getTask(id);
+        if (!task) throw new VapError("NOT_FOUND", "task not found");
+        act.grant_id = task.grant_id;
+        if (!this.canRead(p, task.owner)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "task not found");
+        }
+        const grant = await tx.getGrant(task.grant_id);
+        if (!grant) throw new VapError("NOT_FOUND", "grant not found");
+        const revisions = await tx.listTaskRevisions(task.id);
+        const rawPlans = await tx.listPlansForTask(task.id, 500);
+        const plans: LineagePlanBundle[] = [];
+        const approvalByOp = new Map<string, string>();
+        for (const plan of rawPlans) {
+          const approvals = await tx.listApprovalsForPlan(plan.id);
+          for (const a of approvals) {
+            if (a.consumed_by_operation_id) approvalByOp.set(a.consumed_by_operation_id, a.id);
+          }
+          const evaluation = this.evaluate(plan, task, grant, approvals);
+          plans.push({ plan, evaluation, approvals });
+        }
+        const planById = new Map(rawPlans.map((pl) => [pl.id, pl]));
+        const rawOps = await tx.listOperations({ task_id: task.id, limit: 500 });
+        const generatedAt = this.iso();
+        const operations: LineageOperationBundle[] = [];
+        for (const op of rawOps) {
+          const plan = planById.get(op.plan_id) ?? (await tx.getPlan(op.plan_id))!;
+          const attempts = await tx.listAttempts(op.id);
+          const events = await tx.listEvents(op.id, 0, 500);
+          const evidence = await tx.listEvidenceForOperation(op.id);
+          const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
+          const receipt = buildReceipt(operationView(op), plan, evidence, descriptor, generatedAt, grant, approvalByOp.get(op.id) ?? null);
+          operations.push({ operation: op, receipt, attempts, events, evidence });
+        }
+        const taskEvidence = await tx.listEvidenceForTask(task.id, task.contract_revision);
+        const taskOutcome = evaluateTaskOutcome(task, taskEvidence, rawOps, this.clock());
+        const privileged = hasRole(p, "operator") || hasRole(p, "viewer");
+        const activity = await tx.listActivity({
+          task_id: task.id,
+          principal: privileged ? undefined : p.id,
+          limit: 1000,
+        });
+        return {
+          deploymentId: this.deploymentId,
+          digestKey: this.key,
+          generatedAt,
+          grant,
+          task,
+          revisions,
+          taskOutcome,
+          plans,
+          operations,
+          activity,
+        };
+      });
+      const summary = buildLineageSummary(input);
+      if (format === "mermaid") {
+        return {
+          protocol_version: PROTOCOL_VERSION,
+          task_id: input.task.id,
+          format: "mermaid",
+          generated_at: input.generatedAt,
+          mermaid: buildMermaidDiagram(input),
+          summary,
+        };
+      }
+      const prov = buildProvDocument(input);
+      const res: LineageResponse = {
+        protocol_version: PROTOCOL_VERSION,
+        task_id: input.task.id,
+        format: "prov",
+        generated_at: input.generatedAt,
+        prov,
+        summary,
+      };
+      if (signing) {
+        const signed = signLineage(prov, signing.signingKey);
+        res.signature = signed.signature;
+        res.issuer = signing.issuerUrl;
+        res.kid = signed.kid;
+      }
+      return res;
+    });
+  }
+
   // ---------------------------------------------------------------- discovery
 
   async listActions(p: Principal, taskId: string | null): Promise<ActionListEntry[]> {
-    const { task, grant } = await this.tx(async (tx) => {
-      if (taskId) {
-        const task = await tx.getTask(taskId);
-        if (!task || !this.canRead(p, task.owner)) throw new VapError("NOT_FOUND", "task not found");
-        return { task, grant: await tx.getGrant(task.grant_id) };
-      }
-      const grants = await tx.listGrants(p.id);
-      return { task: null, grant: grants.find((g) => g.revoked_at === null && Date.parse(g.expires_at) > this.clock()) ?? null };
-    });
-    return this.registry.listActions().map(({ descriptor }) => {
-      if (!grant) return { action: descriptor, permitted: false, requires_approval: descriptor.risk_tier >= 2, blockers: ["no active grant for this principal"] };
-      const ev = evaluateGrant({
-        grant,
-        principalId: p.id,
-        actionId: descriptor.id,
-        tier: descriptor.risk_tier,
-        resources: [],
-        taskScope: task?.scope ?? { actions: ["*"], resources: [] },
-        now: this.clock(),
+    return this.withActivity(p, "actions.list", { task_id: taskId }, async (act) => {
+      const { task, grant } = await this.tx(async (tx) => {
+        if (taskId) {
+          const task = await tx.getTask(taskId);
+          if (!task) throw new VapError("NOT_FOUND", "task not found");
+          act.grant_id = task.grant_id;
+          if (!this.canRead(p, task.owner)) {
+            act.denial_reason = "principal_mismatch";
+            throw new VapError("NOT_FOUND", "task not found");
+          }
+          return { task, grant: await tx.getGrant(task.grant_id) };
+        }
+        const grants = await tx.listGrants(p.id);
+        const active = grants.find((g) => g.revoked_at === null && Date.parse(g.expires_at) > this.clock()) ?? null;
+        act.grant_id = active?.id ?? null;
+        return { task: null, grant: active };
       });
-      return { action: descriptor, permitted: ev.permitted, requires_approval: ev.requiresApproval, blockers: ev.blockers };
+      return this.registry.listActions().map(({ descriptor }) => {
+        if (!grant) return { action: descriptor, permitted: false, requires_approval: descriptor.risk_tier >= 2, blockers: ["no active grant for this principal"], denial_reasons: [] };
+        const ev = evaluateGrant({
+          grant,
+          principalId: p.id,
+          actionId: descriptor.id,
+          tier: descriptor.risk_tier,
+          resources: [],
+          taskScope: task?.scope ?? { actions: ["*"], resources: [] },
+          now: this.clock(),
+        });
+        return { action: descriptor, permitted: ev.permitted, requires_approval: ev.requiresApproval, blockers: ev.blockers, denial_reasons: ev.denialReasons };
+      });
     });
   }
 
   async observe(p: Principal, req: ObservationRequest): Promise<Observation> {
-    const { task, grant } = await this.tx(async (tx) => {
-      const task = await tx.getTask(req.task_id);
-      if (!task || !this.canRead(p, task.owner)) throw new VapError("NOT_FOUND", "task not found");
-      if (!this.canAct(p, task.owner)) throw new VapError("FORBIDDEN", "observations require the task owner or an operator");
-      await this.assertWorkspaceOwnership(tx, task.owner, [req.resource_uri]);
-      return { task, grant: await tx.getGrant(task.grant_id) };
+    return this.withActivity(p, "observe", { task_id: req.task_id, resources: [req.resource_uri] }, async (act) => {
+      const { task, grant } = await this.tx(async (tx) => {
+        const task = await tx.getTask(req.task_id);
+        if (!task) throw new VapError("NOT_FOUND", "task not found");
+        act.grant_id = task.grant_id;
+        if (!this.canRead(p, task.owner)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "task not found");
+        }
+        if (!this.canAct(p, task.owner)) {
+          throw new VapError("FORBIDDEN", "observations require the task owner or an operator", { details: { denial_reason: "principal_mismatch" } });
+        }
+        await this.assertWorkspaceOwnership(tx, task.owner, [req.resource_uri]);
+        return { task, grant: await tx.getGrant(task.grant_id) };
+      });
+      if (!grant) throw new VapError("FORBIDDEN", "task grant is revoked or expired", { details: { denial_reason: "grant_revoked" } });
+      if (grant.revoked_at !== null) throw new VapError("FORBIDDEN", "task grant is revoked or expired", { details: { denial_reason: "grant_revoked" } });
+      if (Date.parse(grant.expires_at) <= this.clock()) throw new VapError("FORBIDDEN", "task grant is revoked or expired", { details: { denial_reason: "grant_expired" } });
+      if (!anyResourceMatch(grant.allowed_targets, req.resource_uri) || !anyResourceMatch(task.scope.resources, req.resource_uri)) {
+        throw new VapError("FORBIDDEN", "resource is outside the task scope or grant", { details: { denial_reason: "target_out_of_scope" } });
+      }
+      const maxBytes = Math.min(req.max_bytes ?? this.opts.maxObservationBytes, this.opts.maxObservationBytes);
+      const adapter = this.registry.adapterForResource(req.resource_uri);
+      const res = await adapter.observe(
+        { resource_uri: req.resource_uri, cursor: req.cursor ?? null, max_bytes: maxBytes },
+        this.ctx(p.id, task.id, null, 15_000, grant.allowed_targets),
+      );
+      const facts = redact(res.facts) as Record<string, unknown>;
+      const bounded = boundFacts(facts, maxBytes);
+      return {
+        protocol_version: PROTOCOL_VERSION,
+        id: newId("obs"),
+        resource_uri: req.resource_uri,
+        observed_at: this.iso(),
+        source: res.source,
+        source_version: res.source_version,
+        freshness: res.freshness,
+        facts: bounded.facts,
+        unknowns: [...res.unknowns, ...bounded.omitted.map((k) => `fact ${k} omitted by the ${maxBytes}-byte observation limit`)],
+        completeness: bounded.omitted.length > 0 ? "truncated" : res.completeness,
+        limits: { bytes: bounded.bytes, max_bytes: maxBytes, estimated_tokens: Math.ceil(bounded.bytes / 4), truncated: bounded.omitted.length > 0 },
+        next_cursor: res.next_cursor ?? null,
+      };
     });
-    if (!grant || grant.revoked_at !== null || Date.parse(grant.expires_at) <= this.clock()) throw new VapError("FORBIDDEN", "task grant is revoked or expired");
-    if (!anyResourceMatch(grant.allowed_targets, req.resource_uri) || !anyResourceMatch(task.scope.resources, req.resource_uri)) {
-      throw new VapError("FORBIDDEN", "resource is outside the task scope or grant");
-    }
-    const maxBytes = Math.min(req.max_bytes ?? this.opts.maxObservationBytes, this.opts.maxObservationBytes);
-    const adapter = this.registry.adapterForResource(req.resource_uri);
-    const res = await adapter.observe(
-      { resource_uri: req.resource_uri, cursor: req.cursor ?? null, max_bytes: maxBytes },
-      this.ctx(p.id, task.id, null, 15_000, grant.allowed_targets),
-    );
-    const facts = redact(res.facts) as Record<string, unknown>;
-    const bounded = boundFacts(facts, maxBytes);
-    return {
-      protocol_version: PROTOCOL_VERSION,
-      id: newId("obs"),
-      resource_uri: req.resource_uri,
-      observed_at: this.iso(),
-      source: res.source,
-      source_version: res.source_version,
-      freshness: res.freshness,
-      facts: bounded.facts,
-      unknowns: [...res.unknowns, ...bounded.omitted.map((k) => `fact ${k} omitted by the ${maxBytes}-byte observation limit`)],
-      completeness: bounded.omitted.length > 0 ? "truncated" : res.completeness,
-      limits: { bytes: bounded.bytes, max_bytes: maxBytes, estimated_tokens: Math.ceil(bounded.bytes / 4), truncated: bounded.omitted.length > 0 },
-      next_cursor: res.next_cursor ?? null,
-    };
   }
 
   // ---------------------------------------------------------------- plans
@@ -482,11 +1452,13 @@ export class Coordinator {
       required_checks: plan.required_checks,
       policy_revision: plan.policy_revision,
       grant_revocation_revision: plan.grant_revocation_revision,
+      grant_chain_digest: plan.grant_chain_digest ?? null,
       expires_at: plan.expires_at,
       recovery_of: plan.recovery_of,
       frozen: plan.frozen,
       affected_resources: plan.affected_resources,
       item_count: plan.item_count,
+      ...(plan.cost_estimate ? { cost_estimate: plan.cost_estimate } : {}),
     });
   }
 
@@ -496,90 +1468,156 @@ export class Coordinator {
    * computes the keyed digest and expiry.
    */
   async preparePlan(p: Principal, req: PlanCreateRequest, recoveryOf: string | null = null, extraChecks: Check[] = []): Promise<Plan> {
-    const { descriptor, adapter } = this.registry.action(req.action_id);
-    const { task, grant } = await this.tx(async (tx) => {
-      const task = await tx.getTask(req.task_id);
-      if (!task || !this.canRead(p, task.owner)) throw new VapError("NOT_FOUND", "task not found");
-      if (task.owner !== p.id) throw new VapError("FORBIDDEN", "only the task owner can prepare plans");
-      return { task, grant: await tx.getGrant(task.grant_id) };
-    });
-    if (!grant) throw new VapError("FORBIDDEN", "task grant no longer exists");
-
-    const pre = evaluateGrant({ grant, principalId: p.id, actionId: descriptor.id, tier: descriptor.risk_tier, resources: [], taskScope: task.scope, now: this.clock() });
-    if (!pre.permitted) throw new VapError("FORBIDDEN", "action is not permitted", { details: { blockers: pre.blockers } });
-
-    const argIssues = schemaValidator().compileInputSchema(descriptor.input_schema)(req.arguments);
-    if (argIssues.length > 0) throw new VapError("INVALID_ARGUMENT", "arguments do not match the action input schema", { details: { issues: argIssues } });
-
-    const sourceOp = req.arguments.source_operation_id;
-    if (typeof sourceOp === "string") await this.tx((tx) => this.assertWorkspaceOwnership(tx, p.id, [`workspace://${sourceOp}/`]));
-    const prep = await adapter.prepare(descriptor, req.arguments, this.ctx(p.id, task.id, null, 15_000, grant.allowed_targets));
-    // The canonical form must be encodable (rejects non-finite numbers, undefined, etc).
-    try {
-      canonicalize(prep.canonical_arguments);
-    } catch (e) {
-      throw new VapError("INVALID_ARGUMENT", `arguments are not canonical JSON: ${(e as Error).message}`);
-    }
-
-    const full = evaluateGrant({ grant, principalId: p.id, actionId: descriptor.id, tier: descriptor.risk_tier, resources: prep.affected_resources, taskScope: task.scope, now: this.clock() });
-    if (!full.permitted) throw new VapError("FORBIDDEN", "affected resources are outside the grant or task scope", { details: { blockers: full.blockers } });
-    await this.tx((tx) => this.assertWorkspaceOwnership(tx, p.id, prep.affected_resources));
-
-    const maxItems = grant.limits.max_items_per_operation;
-    if (maxItems !== null) {
-      const unbounded = descriptor.side_effects.filter((s) => s.class !== "none" && !s.bounded);
-      if (unbounded.length > 0) {
-        throw new VapError("LIMIT_EXCEEDED", "the grant caps items per operation but this action cannot bound its effects before dispatch", {
-          details: { unbounded_side_effects: unbounded.map((s) => s.id) },
+    return this.withActivity(
+      p,
+      "plan.prepare",
+      { task_id: req.task_id, action_id: req.action_id, arguments: req.arguments },
+      async (act) => {
+        const { descriptor, adapter } = this.registry.action(req.action_id);
+        const { task, grant } = await this.tx(async (tx) => {
+          const task = await tx.getTask(req.task_id);
+          if (!task) throw new VapError("NOT_FOUND", "task not found");
+          act.grant_id = task.grant_id;
+          if (!this.canRead(p, task.owner)) {
+            act.denial_reason = "principal_mismatch";
+            throw new VapError("NOT_FOUND", "task not found");
+          }
+          if (task.owner !== p.id) {
+            throw new VapError("FORBIDDEN", "only the task owner can prepare plans", { details: { denial_reason: "principal_mismatch" } });
+          }
+          return { task, grant: await tx.getGrant(task.grant_id) };
         });
-      }
-      if ((prep.item_count ?? 1) > maxItems) throw new VapError("LIMIT_EXCEEDED", `plan affects ${prep.item_count} items; the grant allows ${maxItems}`);
-    }
-    if (descriptor.limits?.max_items && (prep.item_count ?? 1) > descriptor.limits.max_items) {
-      throw new VapError("LIMIT_EXCEEDED", `action allows at most ${descriptor.limits.max_items} items`);
-    }
+        if (!grant) throw new VapError("FORBIDDEN", "task grant no longer exists", { details: { denial_reason: "grant_revoked" } });
+        if (task.suspended_at) {
+          throw new VapError("FORBIDDEN", "task is suspended pending operator review", {
+            details: { denial_reason: "task_suspended", suspended_at: task.suspended_at, suspension_reason: task.suspension_reason ?? null },
+          });
+        }
+        if (grant.source?.kind === "credential") {
+          await this.checkGrantCredentialStatus(grant);
+        }
 
-    let checks: Check[];
-    if (req.check_ids) {
-      checks = req.check_ids.map((id) => {
-        const c = task.required_checks.find((x) => x.id === id);
-        if (!c) throw new VapError("INVALID_ARGUMENT", `task has no check ${id}`);
-        return c;
-      });
-    } else {
-      checks = task.required_checks.filter((c) => descriptor.verifier_ids.includes(c.verifier_id) || c.method === "human_judgment");
-    }
-    checks = [...checks, ...extraChecks];
+        const pre = evaluateGrant({ grant, principalId: p.id, actionId: descriptor.id, tier: descriptor.risk_tier, resources: [], taskScope: task.scope, now: this.clock() });
+        if (!pre.permitted) {
+          throw new VapError("FORBIDDEN", "action is not permitted", {
+            details: { blockers: pre.blockers, denial_reason: pre.denialReasons[0], denial_reasons: pre.denialReasons },
+          });
+        }
 
-    const ttl = Math.min(descriptor.plan_ttl_seconds ?? this.opts.defaultPlanTtlSeconds, 86400);
-    const now = this.clock();
-    const base: Omit<StoredPlan, "digest"> = {
-      id: newId("pln"),
-      task_id: task.id,
-      task_revision: task.contract_revision,
-      action_id: descriptor.id,
-      adapter: descriptor.adapter,
-      principal: p.id,
-      grant_id: grant.id,
-      canonical_arguments: prep.canonical_arguments,
-      resource_conditions: prep.resource_conditions,
-      preview: prep.preview,
-      risk_tier: descriptor.risk_tier,
-      required_checks: checks,
-      policy_revision: this.registry.policyRevision,
-      grant_revocation_revision: grant.revocation_revision,
-      created_at: this.iso(now),
-      expires_at: this.iso(now + ttl * 1000),
-      recovery_of: recoveryOf,
-      approval_required: full.requiresApproval,
-      approval_reason: full.approvalReason,
-      frozen: prep.frozen ?? null,
-      affected_resources: prep.affected_resources,
-      item_count: prep.item_count,
-    };
-    const stored: StoredPlan = { ...base, digest: this.planDigest(base) };
-    await this.tx((tx) => tx.insertPlan(stored));
-    return this.planViewFor(stored, task, grant, []);
+        const argIssues = schemaValidator().compileInputSchema(descriptor.input_schema)(req.arguments);
+        if (argIssues.length > 0) throw new VapError("INVALID_ARGUMENT", "arguments do not match the action input schema", { details: { issues: argIssues } });
+
+        const sourceOp = req.arguments.source_operation_id;
+        if (typeof sourceOp === "string") await this.tx((tx) => this.assertWorkspaceOwnership(tx, p.id, [`workspace://${sourceOp}/`]));
+        const prep = await adapter.prepare(descriptor, req.arguments, this.ctx(p.id, task.id, null, 15_000, grant.allowed_targets));
+        act.resources = prep.affected_resources;
+        // The canonical form must be encodable (rejects non-finite numbers, undefined, etc).
+        try {
+          canonicalize(prep.canonical_arguments);
+        } catch (e) {
+          throw new VapError("INVALID_ARGUMENT", `arguments are not canonical JSON: ${(e as Error).message}`);
+        }
+
+        const full = evaluateGrant({ grant, principalId: p.id, actionId: descriptor.id, tier: descriptor.risk_tier, resources: prep.affected_resources, taskScope: task.scope, now: this.clock() });
+        if (!full.permitted) {
+          throw new VapError("FORBIDDEN", "affected resources are outside the grant or task scope", {
+            details: { blockers: full.blockers, denial_reason: full.denialReasons[0], denial_reasons: full.denialReasons },
+          });
+        }
+        await this.tx((tx) => this.assertWorkspaceOwnership(tx, p.id, prep.affected_resources));
+
+        const maxItems = grant.limits.max_items_per_operation;
+        if (maxItems !== null) {
+          const unbounded = descriptor.side_effects.filter((s) => s.class !== "none" && !s.bounded);
+          if (unbounded.length > 0) {
+            throw new VapError("LIMIT_EXCEEDED", "the grant caps items per operation but this action cannot bound its effects before dispatch", {
+              details: { unbounded_side_effects: unbounded.map((s) => s.id), denial_reason: "limit_exceeded" },
+            });
+          }
+          if ((prep.item_count ?? 1) > maxItems) {
+            throw new VapError("LIMIT_EXCEEDED", `plan affects ${prep.item_count} items; the grant allows ${maxItems}`, {
+              details: { denial_reason: "limit_exceeded" },
+            });
+          }
+        }
+        if (descriptor.limits?.max_items && (prep.item_count ?? 1) > descriptor.limits.max_items) {
+          throw new VapError("LIMIT_EXCEEDED", `action allows at most ${descriptor.limits.max_items} items`, {
+            details: { denial_reason: "limit_exceeded" },
+          });
+        }
+
+        const costEstimate = descriptor.cost ? estimateActionCost(descriptor.cost, prep.item_count) : null;
+        const costCap = effectiveCostLimit(grant.limits.max_cost, task.max_cost);
+        if (costCap) {
+          if (!costEstimate) {
+            throw new VapError("LIMIT_EXCEEDED", `cost cap (${costCap.unit}) requires actions to declare a cost estimate`, {
+              details: { denial_reason: "cost_budget_exceeded", unit: costCap.unit },
+            });
+          }
+          if (costEstimate.unit !== costCap.unit) {
+            throw new VapError("LIMIT_EXCEEDED", `action cost unit ${costEstimate.unit} does not match cost cap unit ${costCap.unit}`, {
+              details: { denial_reason: "cost_budget_exceeded", unit: costCap.unit, action_unit: costEstimate.unit },
+            });
+          }
+          const unboundedCost = unboundedPerItemCost(descriptor.cost, descriptor.side_effects);
+          if (unboundedCost.length > 0) {
+            throw new VapError("LIMIT_EXCEEDED", "a cost cap needs a known item count, but this action cannot bound its effects before dispatch", {
+              details: { unbounded_side_effects: unboundedCost, denial_reason: "cost_budget_exceeded", unit: costCap.unit },
+            });
+          }
+          if (toMicros(costEstimate.amount) > toMicros(costCap.amount)) {
+            throw new VapError("LIMIT_EXCEEDED", `estimated cost ${costEstimate.amount} ${costEstimate.unit} exceeds cost cap ${costCap.amount} ${costCap.unit}`, {
+              details: { denial_reason: "cost_budget_exceeded", unit: costCap.unit, estimated: costEstimate.amount, cap: costCap.amount },
+            });
+          }
+        }
+
+        let checks: Check[];
+        if (req.check_ids) {
+          checks = req.check_ids.map((id) => {
+            const c = task.required_checks.find((x) => x.id === id);
+            if (!c) throw new VapError("INVALID_ARGUMENT", `task has no check ${id}`);
+            return c;
+          });
+        } else {
+          checks = task.required_checks.filter((c) => descriptor.verifier_ids.includes(c.verifier_id) || c.method === "human_judgment");
+        }
+        checks = [...checks, ...extraChecks];
+
+        const ttl = Math.min(descriptor.plan_ttl_seconds ?? this.opts.defaultPlanTtlSeconds, 86400);
+        const now = this.clock();
+        const base: Omit<StoredPlan, "digest"> = {
+          id: newId("pln"),
+          task_id: task.id,
+          task_revision: task.contract_revision,
+          action_id: descriptor.id,
+          adapter: descriptor.adapter,
+          principal: p.id,
+          grant_id: grant.id,
+          canonical_arguments: prep.canonical_arguments,
+          resource_conditions: prep.resource_conditions,
+          preview: prep.preview,
+          risk_tier: descriptor.risk_tier,
+          required_checks: checks,
+          policy_revision: this.registry.policyRevision,
+          grant_revocation_revision: grant.revocation_revision,
+          created_at: this.iso(now),
+          expires_at: this.iso(now + ttl * 1000),
+          recovery_of: recoveryOf,
+          approval_required: full.requiresApproval,
+          approval_reason: full.approvalReason,
+          frozen: prep.frozen ?? null,
+          affected_resources: prep.affected_resources,
+          item_count: prep.item_count,
+          cost_estimate: costEstimate,
+          grant_chain_digest: grant.source?.kind === "credential" ? grant.source.chain_digest : null,
+        };
+        const stored: StoredPlan = { ...base, digest: this.planDigest(base) };
+        await this.tx((tx) => tx.insertPlan(stored));
+        act.plan_id = stored.id;
+        return this.planViewFor(stored, task, grant, []);
+      },
+    );
   }
 
   private planViewFor(plan: StoredPlan, task: Task | null, grant: Grant | null, approvals: Approval[]): Plan {
@@ -619,33 +1657,51 @@ export class Coordinator {
    * role and must not be the executing principal. The decision binds the exact digest.
    */
   async decideApproval(approver: Principal, req: ApprovalCreateRequest): Promise<Approval> {
-    this.requireRole(approver, "approver");
-    return this.tx(async (tx) => {
-      const plan = await tx.getPlan(req.plan_id);
-      if (!plan) throw new VapError("NOT_FOUND", "plan not found");
-      if (approver.id === plan.principal) throw new VapError("FORBIDDEN", "self-approval is not permitted");
-      if (req.plan_digest !== plan.digest) throw new VapError("CONFLICT", "plan_digest does not match the plan; review the current plan before deciding");
-      const ev = this.evaluate(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id), await tx.listApprovalsForPlan(plan.id));
-      if (ev.status !== "awaiting_approval") throw new VapError("CONFLICT", `plan is ${ev.status}; only plans awaiting approval can be decided`, { details: { reasons: ev.reasons } });
-      if (!plan.approval_required) throw new VapError("CONFLICT", "plan does not require approval");
-      const now = this.clock();
-      const ttl = (req.expires_in_seconds ?? 900) * 1000;
-      const approval: Approval = {
-        protocol_version: PROTOCOL_VERSION,
-        id: newId("apv"),
-        plan_id: plan.id,
-        plan_digest: plan.digest,
-        decision: req.decision,
-        approver: approver.id,
-        approved_scope: { action_id: plan.action_id, risk_tier: plan.risk_tier, resource_uris: plan.affected_resources },
-        created_at: this.iso(now),
-        expires_at: this.iso(Math.min(now + ttl, Date.parse(plan.expires_at))),
-        single_use: true,
-        consumed_by_operation_id: null,
-        note: req.note ?? null,
-      };
-      await tx.insertApproval(approval);
-      return approval;
+    return this.withActivity(approver, "approval.decide", { plan_id: req.plan_id }, async (act) => {
+      this.requireRole(approver, "approver");
+      return this.tx(async (tx) => {
+        const plan = await tx.getPlan(req.plan_id);
+        if (!plan) throw new VapError("NOT_FOUND", "plan not found");
+        act.grant_id = plan.grant_id;
+        act.task_id = plan.task_id;
+        act.action_id = plan.action_id;
+        act.resources = plan.affected_resources;
+        if (approver.id === plan.principal) {
+          throw new VapError("FORBIDDEN", "self-approval is not permitted", { details: { denial_reason: "self_approval" } });
+        }
+        if (req.plan_digest !== plan.digest) {
+          throw new VapError("CONFLICT", "plan_digest does not match the plan; review the current plan before deciding", {
+            details: { denial_reason: "approval_invalid" },
+          });
+        }
+        const ev = this.evaluate(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id), await tx.listApprovalsForPlan(plan.id));
+        if (ev.status !== "awaiting_approval") {
+          throw new VapError("CONFLICT", `plan is ${ev.status}; only plans awaiting approval can be decided`, {
+            details: { reasons: ev.reasons, denial_reason: "approval_invalid" },
+          });
+        }
+        if (!plan.approval_required) {
+          throw new VapError("CONFLICT", "plan does not require approval", { details: { denial_reason: "approval_invalid" } });
+        }
+        const now = this.clock();
+        const ttl = (req.expires_in_seconds ?? 900) * 1000;
+        const approval: Approval = {
+          protocol_version: PROTOCOL_VERSION,
+          id: newId("apv"),
+          plan_id: plan.id,
+          plan_digest: plan.digest,
+          decision: req.decision,
+          approver: approver.id,
+          approved_scope: { action_id: plan.action_id, risk_tier: plan.risk_tier, resource_uris: plan.affected_resources },
+          created_at: this.iso(now),
+          expires_at: this.iso(Math.min(now + ttl, Date.parse(plan.expires_at))),
+          single_use: true,
+          consumed_by_operation_id: null,
+          note: req.note ?? null,
+        };
+        await tx.insertApproval(approval);
+        return approval;
+      });
     });
   }
 
@@ -661,109 +1717,196 @@ export class Coordinator {
    * repeats return the original operation; a key reused with a different plan conflicts.
    */
   async submitOperation(p: Principal, req: OperationCreateRequest): Promise<{ operation: Operation; replayed: boolean }> {
-    const planHead = await this.tx((tx) => tx.getPlan(req.plan_id));
-    if (!planHead || planHead.principal !== p.id) throw new VapError("NOT_FOUND", "plan not found");
-    const keyDigest = this.requestKeyDigest(p.id, planHead.action_id, req.request_key);
-    const requestDigest = keyedDigest(this.key, { v: 1, plan_id: planHead.id, plan_digest: planHead.digest });
-
-    for (let attempt = 1; ; attempt++) {
-      try {
-        const result = await this.tx(async (tx) => {
-          // Lock the grant first: it serializes acceptance under one grant (limits, revocation)
-          // and guarantees the key lookup below sees any concurrent submission that committed.
-          const grant = await tx.getGrant(planHead.grant_id, "update");
-          const existing = await tx.findOperationByRequestKey(keyDigest);
-          if (existing) {
-            if (existing.request_digest === requestDigest) return { op: existing, replayed: true };
-            throw new VapError("KEY_REUSE_CONFLICT", "request key was already used for a different plan", { operationId: existing.id });
-          }
-          const tomb = await tx.findTombstone(keyDigest);
-          if (tomb) {
-            throw new VapError("REQUEST_KEY_EXPIRED", "request key retention expired; the original operation is no longer replayable under this key", {
-              operationId: tomb.operation_id,
-            });
-          }
-          const plan = (await tx.getPlan(req.plan_id))!;
-          const task = await tx.getTask(plan.task_id);
-          const prior = await tx.findOperationByPlan(plan.id);
-          if (prior) {
-            if (prior.request_key_digest === keyDigest && prior.request_digest === requestDigest) return { op: prior, replayed: true };
-            throw new VapError("CONFLICT", "plan was already executed under a different request key; prepare a new plan", { operationId: prior.id });
-          }
-          const approvals = await tx.listApprovalsForPlan(plan.id);
-          const ev = this.evaluate(plan, task, grant, approvals);
-          if (ev.status === "stale") throw new VapError("STALE_PLAN", "plan is stale", { details: { reasons: ev.reasons } });
-          if (ev.status === "expired") throw new VapError("PLAN_EXPIRED", "plan expired; prepare a new plan");
-          if (ev.status === "denied") throw new VapError("FORBIDDEN", "plan approval was denied");
-          if (ev.status === "awaiting_approval") throw new VapError("APPROVAL_REQUIRED", plan.approval_reason ?? "approval required", { details: { approval_state: ev.approvalState } });
-          const auth = evaluateGrant({ grant: grant!, principalId: p.id, actionId: plan.action_id, tier: plan.risk_tier, resources: plan.affected_resources, taskScope: task!.scope, now: this.clock() });
-          if (!auth.permitted) throw new VapError("FORBIDDEN", "not permitted", { details: { blockers: auth.blockers } });
-          if (grant!.limits.max_operations !== null && (await tx.countOperationsForGrant(grant!.id, false)) >= grant!.limits.max_operations) {
-            throw new VapError("LIMIT_EXCEEDED", "grant operation limit reached");
-          }
-          if (grant!.limits.max_concurrent_operations !== null && (await tx.countOperationsForGrant(grant!.id, true)) >= grant!.limits.max_concurrent_operations) {
-            throw new VapError("LIMIT_EXCEEDED", "grant concurrent operation limit reached; resolve unresolved operations first");
-          }
-          const now = this.iso();
-          const op: StoredOperation = {
-            id: newId("op"),
-            plan_id: plan.id,
-            task_id: plan.task_id,
-            task_revision: plan.task_revision,
-            grant_id: plan.grant_id,
-            action_id: plan.action_id,
-            principal: p.id,
-            request_key_digest: keyDigest,
-            request_digest: requestDigest,
-            execution_status: "queued",
-            verification_status: "not_requested",
-            recovery_status: "none",
-            result_summary: null,
-            effects: [],
-            attempts: 0,
-            external_handle: null,
-            cancel_requested: false,
-            recovers_operation_id: plan.recovery_of,
-            recovery_operation_ids: [],
-            error: null,
-            reconcile_attempts: 0,
-            created_at: now,
-            updated_at: now,
-            submitted_at: null,
-            completed_at: null,
-            row_revision: 1,
-          };
-          if (plan.approval_required) {
-            if (!ev.approval) throw new VapError("APPROVAL_REQUIRED", "approval required");
-            if (!(await tx.consumeApproval(ev.approval.id, op.id))) {
-              // Consumed concurrently: if by an identical submission, the retry replays it;
-              // otherwise the retry reports the plan as already executed.
-              throw new AcceptRace();
-            }
-          }
-          if (!(await tx.insertOperation(op))) throw new AcceptRace();
-          await tx.appendEvent(op.id, "operation.accepted", p.id, { plan_id: plan.id, plan_digest: plan.digest, approval_id: ev.approval?.id ?? null, risk_tier: plan.risk_tier });
-          if (plan.recovery_of) {
-            const original = await tx.getOperation(plan.recovery_of, true);
-            if (original) {
-              original.recovery_operation_ids = [...original.recovery_operation_ids, op.id];
-              original.recovery_status = "running";
-              original.updated_at = now;
-              await tx.updateOperation(original);
-              await tx.appendEvent(original.id, "recovery.linked", p.id, { recovery_operation_id: op.id });
-            }
-          }
-          await tx.enqueue("dispatch", op.id);
-          return { op, replayed: false };
-        });
-        if (!result.replayed) this.kickExecutor(result.op.id);
-        return { operation: operationView(result.op), replayed: result.replayed };
-      } catch (e) {
-        if (e instanceof AcceptRace && attempt < 3) continue;
-        if (isUniqueViolation(e) && attempt < 3) continue;
-        throw e;
+    return this.withActivity(p, "operation.execute", { plan_id: req.plan_id }, async (act) => {
+      const planHead = await this.tx((tx) => tx.getPlan(req.plan_id));
+      if (!planHead) throw new VapError("NOT_FOUND", "plan not found");
+      act.grant_id = planHead.grant_id;
+      act.task_id = planHead.task_id;
+      act.action_id = planHead.action_id;
+      act.resources = planHead.affected_resources;
+      if (planHead.principal !== p.id) {
+        act.denial_reason = "principal_mismatch";
+        throw new VapError("NOT_FOUND", "plan not found");
       }
-    }
+      const keyDigest = this.requestKeyDigest(p.id, planHead.action_id, req.request_key);
+      const requestDigest = keyedDigest(this.key, { v: 1, plan_id: planHead.id, plan_digest: planHead.digest });
+
+      const existingHead = await this.tx((tx) => tx.findOperationByRequestKey(keyDigest));
+      if (!existingHead) {
+        const grantHead = await this.tx((tx) => tx.getGrant(planHead.grant_id));
+        if (grantHead?.source?.kind === "credential") {
+          await this.checkGrantCredentialStatus(grantHead);
+        }
+      }
+
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const result = await this.tx(async (tx) => {
+            // Lock the grant first: it serializes acceptance under one grant (limits, cost, revocation)
+            // and guarantees the key lookup below sees any concurrent submission that committed.
+            const grant = await tx.getGrant(planHead.grant_id, "update");
+            const existing = await tx.findOperationByRequestKey(keyDigest);
+            if (existing) {
+              if (existing.request_digest === requestDigest) return { op: existing, replayed: true };
+              throw new VapError("KEY_REUSE_CONFLICT", "request key was already used for a different plan", { operationId: existing.id });
+            }
+            const tomb = await tx.findTombstone(keyDigest);
+            if (tomb) {
+              throw new VapError("REQUEST_KEY_EXPIRED", "request key retention expired; the original operation is no longer replayable under this key", {
+                operationId: tomb.operation_id,
+              });
+            }
+            const plan = (await tx.getPlan(req.plan_id))!;
+            const task = await tx.getTask(plan.task_id);
+            const prior = await tx.findOperationByPlan(plan.id);
+            if (prior) {
+              if (prior.request_key_digest === keyDigest && prior.request_digest === requestDigest) return { op: prior, replayed: true };
+              throw new VapError("CONFLICT", "plan was already executed under a different request key; prepare a new plan", { operationId: prior.id });
+            }
+            if (task?.suspended_at) {
+              throw new VapError("FORBIDDEN", "task is suspended pending operator review", {
+                details: { denial_reason: "task_suspended", suspended_at: task.suspended_at, suspension_reason: task.suspension_reason ?? null },
+              });
+            }
+            const approvals = await tx.listApprovalsForPlan(plan.id);
+            const ev = this.evaluate(plan, task, grant, approvals);
+            if (ev.status === "stale") {
+              const reason: DenialReason | undefined =
+                grant?.revoked_at !== null
+                  ? "grant_revoked"
+                  : grant && Date.parse(grant.expires_at) <= this.clock()
+                    ? "grant_expired"
+                    : undefined;
+              throw new VapError("STALE_PLAN", "plan is stale", { details: reason ? { reasons: ev.reasons, denial_reason: reason } : { reasons: ev.reasons } });
+            }
+            if (ev.status === "expired") throw new VapError("PLAN_EXPIRED", "plan expired; prepare a new plan");
+            if (ev.status === "denied") {
+              throw new VapError("FORBIDDEN", "plan approval was denied", { details: { denial_reason: "approval_invalid" } });
+            }
+            if (ev.status === "awaiting_approval") {
+              throw new VapError("APPROVAL_REQUIRED", plan.approval_reason ?? "approval required", {
+                details: { approval_state: ev.approvalState, denial_reason: "approval_required" },
+              });
+            }
+            const auth = evaluateGrant({ grant: grant!, principalId: p.id, actionId: plan.action_id, tier: plan.risk_tier, resources: plan.affected_resources, taskScope: task!.scope, now: this.clock() });
+            if (!auth.permitted) {
+              throw new VapError("FORBIDDEN", "not permitted", {
+                details: { blockers: auth.blockers, denial_reason: auth.denialReasons[0], denial_reasons: auth.denialReasons },
+              });
+            }
+            if (grant!.limits.max_operations !== null && (await tx.countOperationsForGrant(grant!.id, false)) >= grant!.limits.max_operations) {
+              throw new VapError("LIMIT_EXCEEDED", "grant operation limit reached", { details: { denial_reason: "limit_exceeded" } });
+            }
+            if (grant!.limits.max_concurrent_operations !== null && (await tx.countOperationsForGrant(grant!.id, true)) >= grant!.limits.max_concurrent_operations) {
+              throw new VapError("LIMIT_EXCEEDED", "grant concurrent operation limit reached; resolve unresolved operations first", {
+                details: { denial_reason: "limit_exceeded" },
+              });
+            }
+            // Enforce cost budgets under the grant FOR UPDATE lock so concurrent acceptances never exceed a cap.
+            const caps: { scope: "grant" | "task"; cap: CostLimit }[] = [];
+            if (grant!.limits.max_cost) caps.push({ scope: "grant", cap: grant!.limits.max_cost });
+            if (task!.max_cost) caps.push({ scope: "task", cap: task!.max_cost });
+            for (const { scope, cap } of caps) {
+              const est = plan.cost_estimate ?? null;
+              if (!est) {
+                throw new VapError("LIMIT_EXCEEDED", `${scope} enforces a ${cap.unit} cost cap, but action ${plan.action_id} declares no cost`, {
+                  details: { denial_reason: "cost_budget_exceeded", unit: cap.unit },
+                });
+              }
+              if (est.unit !== cap.unit) {
+                throw new VapError("LIMIT_EXCEEDED", `action cost unit ${est.unit} does not match ${scope} cost cap unit ${cap.unit}`, {
+                  details: { denial_reason: "cost_budget_exceeded", unit: cap.unit, action_unit: est.unit },
+                });
+              }
+              const usedMicros = scope === "grant" ? await tx.sumCostForGrant(grant!.id, cap.unit) : await tx.sumCostForTask(task!.id, cap.unit);
+              const reqMicros = toMicros(est.amount);
+              const capMicros = toMicros(cap.amount);
+              if (usedMicros + reqMicros > capMicros) {
+                throw new VapError(
+                  "LIMIT_EXCEEDED",
+                  `${scope} cost budget exceeded (${fromMicros(usedMicros)} + ${est.amount} > ${cap.amount} ${cap.unit})`,
+                  {
+                    details: {
+                      denial_reason: "cost_budget_exceeded",
+                      scope,
+                      unit: cap.unit,
+                      used: fromMicros(usedMicros),
+                      requested: est.amount,
+                      cap: cap.amount,
+                    },
+                  },
+                );
+              }
+            }
+            const now = this.iso();
+            const op: StoredOperation = {
+              id: newId("op"),
+              plan_id: plan.id,
+              task_id: plan.task_id,
+              task_revision: plan.task_revision,
+              grant_id: plan.grant_id,
+              action_id: plan.action_id,
+              principal: p.id,
+              request_key_digest: keyDigest,
+              request_digest: requestDigest,
+              execution_status: "queued",
+              verification_status: "not_requested",
+              recovery_status: "none",
+              result_summary: null,
+              effects: [],
+              attempts: 0,
+              external_handle: null,
+              cancel_requested: false,
+              recovers_operation_id: plan.recovery_of,
+              recovery_operation_ids: [],
+              error: null,
+              reconcile_attempts: 0,
+              created_at: now,
+              updated_at: now,
+              submitted_at: null,
+              completed_at: null,
+              row_revision: 1,
+              cost: plan.cost_estimate ? { unit: plan.cost_estimate.unit, reserved: plan.cost_estimate.amount, actual: null, settled: false } : null,
+            };
+            if (plan.approval_required) {
+              if (!ev.approval) throw new VapError("APPROVAL_REQUIRED", "approval required", { details: { denial_reason: "approval_required" } });
+              if (!(await tx.consumeApproval(ev.approval.id, op.id))) {
+                // Consumed concurrently: if by an identical submission, the retry replays it;
+                // otherwise the retry reports the plan as already executed.
+                throw new AcceptRace();
+              }
+            }
+            if (!(await tx.insertOperation(op))) throw new AcceptRace();
+            await tx.appendEvent(op.id, "operation.accepted", p.id, {
+              plan_id: plan.id,
+              plan_digest: plan.digest,
+              approval_id: ev.approval?.id ?? null,
+              risk_tier: plan.risk_tier,
+              ...(op.cost ? { cost_reserved: op.cost.reserved, cost_unit: op.cost.unit } : {}),
+            });
+            if (plan.recovery_of) {
+              const original = await tx.getOperation(plan.recovery_of, true);
+              if (original) {
+                original.recovery_operation_ids = [...original.recovery_operation_ids, op.id];
+                original.recovery_status = "running";
+                original.updated_at = now;
+                await tx.updateOperation(original);
+                await tx.appendEvent(original.id, "recovery.linked", p.id, { recovery_operation_id: op.id });
+              }
+            }
+            await tx.enqueue("dispatch", op.id);
+            return { op, replayed: false };
+          });
+          act.operation_id = result.op.id;
+          if (!result.replayed) this.kickExecutor(result.op.id);
+          return { operation: operationView(result.op), replayed: result.replayed };
+        } catch (e) {
+          if (e instanceof AcceptRace && attempt < 3) continue;
+          if (isUniqueViolation(e) && attempt < 3) continue;
+          throw e;
+        }
+      }
+    });
   }
 
   /**
@@ -851,10 +1994,19 @@ export class Coordinator {
     return this.tx(async (tx) => {
       const op = await this.loadOperation(tx, p, id);
       const plan = (await tx.getPlan(op.plan_id))!;
+      const grant = await tx.getGrant(plan.grant_id);
+      const approvals = await tx.listApprovalsForPlan(plan.id);
+      const consumed = approvals.find((a) => a.consumed_by_operation_id === op.id) ?? null;
       const evidence = await tx.listEvidenceForOperation(op.id);
       const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
-      return buildReceipt(operationView(op), plan, evidence, descriptor, this.iso());
+      return buildReceipt(operationView(op), plan, evidence, descriptor, this.iso(), grant, consumed?.id ?? null);
     });
+  }
+
+  async signedReceipt(p: Principal, id: string): Promise<SignedReceipt> {
+    const { signingKey, issuerUrl } = this.requireSigning();
+    const receipt = await this.receipt(p, id);
+    return signReceipt(receipt, signingKey, issuerUrl);
   }
 
   // ---------------------------------------------------------------- dispatch (worker side)
@@ -868,8 +2020,14 @@ export class Coordinator {
     lease.unref?.();
     try {
       let claimed = true;
-      if (item.kind === "dispatch") claimed = (await this.dispatch(item.operation_id, workerId)).result !== "claimed_elsewhere";
-      else if (item.kind === "reconcile") claimed = await this.reconcileAsWorker(item.operation_id, workerId, true);
+      if (item.kind === "dispatch") {
+        const summary = await this.dispatch(item.operation_id, workerId);
+        if (summary.result === "deferred") {
+          await this.tx((tx) => tx.retryOutbox(item.id, Math.min(60_000, 1000 * 2 ** Math.min(item.attempts, 6))));
+          return;
+        }
+        claimed = summary.result !== "claimed_elsewhere";
+      } else if (item.kind === "reconcile") claimed = await this.reconcileAsWorker(item.operation_id, workerId, true);
       else if (item.kind === "verify") await this.verifyInternal(item.operation_id, `worker:${workerId}`, null);
       // Another holder (a worker, or an API reconcile/cancel) has the claim: try again shortly
       // rather than dropping the work item.
@@ -902,13 +2060,30 @@ export class Coordinator {
       .map((s) => ({ side_effect_id: s.id, item_index: null, resource_uri: null, status: "not_applied" as const, source_version: null, detail }));
   }
 
-  /** Dispatch-time revalidation: expiry, grant, revocation, adapter and policy revision. */
+  /** Dispatch-time revalidation: expiry, grant, revocation, suspension, adapter and policy revision. */
   private dispatchDenial(plan: StoredPlan, task: Task | null, grant: Grant | null): VapError | null {
+    if (task?.suspended_at) {
+      return new VapError("FORBIDDEN", "task was suspended before dispatch", { details: { denial_reason: "task_suspended" } });
+    }
     const ev = this.evaluate(plan, task, grant, []);
-    if (ev.status === "stale") return new VapError("STALE_PLAN", "plan became stale before dispatch", { details: { reasons: ev.reasons } });
+    if (ev.status === "stale") {
+      const reason: DenialReason | undefined =
+        grant?.revoked_at !== null
+          ? "grant_revoked"
+          : grant && Date.parse(grant.expires_at) <= this.clock()
+            ? "grant_expired"
+            : undefined;
+      return new VapError("STALE_PLAN", "plan became stale before dispatch", {
+        details: reason ? { reasons: ev.reasons, denial_reason: reason } : { reasons: ev.reasons },
+      });
+    }
     if (ev.status === "expired") return new VapError("PLAN_EXPIRED", "plan expired before dispatch");
     const auth = evaluateGrant({ grant: grant!, principalId: plan.principal, actionId: plan.action_id, tier: plan.risk_tier, resources: plan.affected_resources, taskScope: task!.scope, now: this.clock() });
-    if (!auth.permitted) return new VapError("FORBIDDEN", "authorization no longer permits dispatch", { details: { blockers: auth.blockers } });
+    if (!auth.permitted) {
+      return new VapError("FORBIDDEN", "authorization no longer permits dispatch", {
+        details: { blockers: auth.blockers, denial_reason: auth.denialReasons[0], denial_reasons: auth.denialReasons },
+      });
+    }
     return null;
   }
 
@@ -920,6 +2095,22 @@ export class Coordinator {
     }, Math.max(1000, Math.floor(this.opts.claimLeaseMs / 3)));
     heartbeat.unref?.();
     try {
+      // Check backing credential revocation/status OUTSIDE any DB transaction before dispatch.
+      const preGrant = await this.tx(async (tx) => {
+        const op = await tx.getOperation(operationId);
+        if (!op || op.execution_status !== "queued" || op.cancel_requested) return null;
+        return tx.getGrant(op.grant_id);
+      });
+      let credentialDenial: VapError | null = null;
+      if (preGrant?.source?.kind === "credential") {
+        try {
+          await this.checkGrantCredentialStatus(preGrant);
+        } catch (e) {
+          credentialDenial =
+            e instanceof VapError ? e : new VapError("CREDENTIAL_STATUS_UNAVAILABLE", "credential revocation status unavailable", { cause: e });
+        }
+      }
+
       const step: DispatchStep = await this.tx(async (tx) => {
         if (!(await tx.holdsClaim(operationId, fence))) return { kind: "lost" };
         const op = await tx.getOperation(operationId, true);
@@ -932,6 +2123,7 @@ export class Coordinator {
         if (op.cancel_requested) {
           op.execution_status = "cancelled";
           op.effects = this.notAppliedEffects(descriptor, "cancelled before submission");
+          settleCost(op, { released: true });
           op.completed_at = now;
           op.updated_at = now;
           await tx.updateOperation(op);
@@ -939,10 +2131,18 @@ export class Coordinator {
           await this.propagateRecovery(tx, op, `worker:${workerId}`);
           return { kind: "final", op };
         }
-        const denial = this.dispatchDenial(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id));
+        const otherDenial = this.dispatchDenial(plan, await tx.getTask(plan.task_id), await tx.getGrant(plan.grant_id));
+        // An unreachable status list is not a revocation: the operation stays queued and is retried
+        // (ADR 0009, fail closed, retry later) unless something else already rules dispatch out.
+        // Expiry of the plan or of the credential ends the retries.
+        if (credentialDenial?.code === "CREDENTIAL_STATUS_UNAVAILABLE" && !otherDenial) {
+          return { kind: "deferred", reason: credentialDenial.message };
+        }
+        const denial = credentialDenial && credentialDenial.code !== "CREDENTIAL_STATUS_UNAVAILABLE" ? credentialDenial : (otherDenial ?? credentialDenial);
         if (denial) {
           op.execution_status = "failed";
           op.effects = this.notAppliedEffects(descriptor, "dispatch denied before submission");
+          settleCost(op, { released: true });
           op.error = denial.toBody();
           op.completed_at = now;
           op.updated_at = now;
@@ -965,6 +2165,10 @@ export class Coordinator {
       });
 
       if (step.kind === "lost") return { operation_id: operationId, result: "claim_lost" };
+      if (step.kind === "deferred") {
+        this.log.warn("dispatch deferred: credential revocation status unavailable", { operation_id: operationId, reason: step.reason });
+        return { operation_id: operationId, result: "deferred", execution_status: "queued" };
+      }
       if (step.kind === "final") {
         return {
           operation_id: operationId,
@@ -1015,6 +2219,16 @@ export class Coordinator {
       attempt,
       recheck: async () => {
         recheckCalled = true;
+        const grantForCheck = await this.tx((tx) => tx.getGrant(plan.grant_id));
+        if (grantForCheck?.source?.kind === "credential") {
+          try {
+            await this.checkGrantCredentialStatus(grantForCheck);
+          } catch (e) {
+            throw new RecheckDenied(
+              e instanceof VapError ? e : new VapError("CREDENTIAL_STATUS_UNAVAILABLE", "credential revocation status unavailable", { cause: e }),
+            );
+          }
+        }
         const denial = await this.tx(async (tx) => {
           if (!(await tx.holdsClaim(op.id, fence))) return new VapError("CONFLICT", "worker claim lost before submission");
           const cur = await tx.getOperation(op.id);
@@ -1079,7 +2293,11 @@ export class Coordinator {
       op.external_handle = result.external_handle ?? op.external_handle;
       op.error = result.error ?? null;
       op.updated_at = now;
-      if (status !== "unknown") op.completed_at = now;
+      if (status !== "unknown") {
+        op.completed_at = now;
+        if (result.submission === "not_submitted") settleCost(op, { released: true });
+        else settleCost(op, { actualCost: result.actual_cost ?? null });
+      }
       if (status === "completed" || status === "partial") {
         op.verification_status = plan.required_checks.length > 0 ? "pending" : "not_requested";
         if (plan.required_checks.some((c) => c.method !== "human_judgment")) await tx.enqueue("verify", op.id);
@@ -1138,21 +2356,34 @@ export class Coordinator {
   // ---------------------------------------------------------------- reconciliation
 
   async reconcile(p: Principal, id: string): Promise<{ operation: Operation; resolved: boolean; resolution: ReconcileResolution; observations: Record<string, unknown>[] }> {
-    await this.tx(async (tx) => {
-      const op = await this.loadOperation(tx, p, id);
-      if (!this.canAct(p, op.principal)) throw new VapError("FORBIDDEN", "reconciliation requires the executing principal or an operator");
+    return this.withActivity(p, "reconcile", { operation_id: id }, async (act) => {
+      await this.tx(async (tx) => {
+        const op = await tx.getOperation(id);
+        if (!op) throw new VapError("NOT_FOUND", "operation not found");
+        act.grant_id = op.grant_id;
+        act.task_id = op.task_id;
+        act.plan_id = op.plan_id;
+        act.action_id = op.action_id;
+        if (!this.canRead(p, op.principal)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "operation not found");
+        }
+        if (!this.canAct(p, op.principal)) {
+          throw new VapError("FORBIDDEN", "reconciliation requires the executing principal or an operator", { details: { denial_reason: "principal_mismatch" } });
+        }
+      });
+      const workerId = `api-${newId("wk").slice(3)}`;
+      const fence = await this.tx((tx) => tx.acquireClaim(id, workerId, this.opts.claimLeaseMs));
+      if (fence === null) {
+        const op = await this.getOperation(p, id);
+        return { operation: op, resolved: false, resolution: "in_progress", observations: [] };
+      }
+      try {
+        return await this.withClaimHeartbeat(id, fence, () => this.reconcileWithFence(id, fence, p.id, false));
+      } finally {
+        await this.tx((tx) => tx.releaseClaim(id, fence)).catch(() => {});
+      }
     });
-    const workerId = `api-${newId("wk").slice(3)}`;
-    const fence = await this.tx((tx) => tx.acquireClaim(id, workerId, this.opts.claimLeaseMs));
-    if (fence === null) {
-      const op = await this.getOperation(p, id);
-      return { operation: op, resolved: false, resolution: "in_progress", observations: [] };
-    }
-    try {
-      return await this.withClaimHeartbeat(id, fence, () => this.reconcileWithFence(id, fence, p.id, false));
-    } finally {
-      await this.tx((tx) => tx.releaseClaim(id, fence)).catch(() => {});
-    }
   }
 
   private async reconcileAsWorker(id: string, workerId: string, automatic: boolean): Promise<boolean> {
@@ -1210,6 +2441,7 @@ export class Coordinator {
         cur.result_summary = lookup.result_summary ? (redact(lookup.result_summary) as Record<string, unknown>) : cur.result_summary;
         cur.external_handle = lookup.external_handle ?? cur.external_handle;
         cur.error = null;
+        settleCost(cur, {});
         cur.completed_at = now;
         cur.verification_status = plan.required_checks.length > 0 ? "pending" : "not_requested";
         if (plan.required_checks.some((c) => c.method !== "human_judgment")) await tx.enqueue("verify", cur.id);
@@ -1225,6 +2457,7 @@ export class Coordinator {
         } else {
           cur.execution_status = cur.cancel_requested ? "cancelled" : "failed";
           cur.effects = this.notAppliedEffects(descriptor, "destination confirmed the request was never applied");
+          settleCost(cur, { released: true });
           cur.completed_at = now;
           resolution = "definitive_not_applied";
         }
@@ -1295,6 +2528,7 @@ export class Coordinator {
       const plan = (await tx.getPlan(op.plan_id))!;
       op.execution_status = req.execution_status;
       op.effects = sanitizeEffects(req.effects ?? []);
+      settleCost(op, { released: req.execution_status === "failed" && !op.effects.some((e) => e.status === "applied") });
       op.completed_at = this.iso();
       op.updated_at = op.completed_at;
       if (req.execution_status !== "failed") {
@@ -1317,27 +2551,46 @@ export class Coordinator {
    * run per principal, so one caller cannot exhaust the API's request slots.
    */
   async verify(p: Principal, id: string, checkIds: string[] | null): Promise<{ operation: Operation; evidence: Evidence[] }> {
-    const plan = await this.tx(async (tx) => {
-      const op = await this.loadOperation(tx, p, id);
-      if (!this.canAct(p, op.principal)) throw new VapError("FORBIDDEN", "verification requires the executing principal or an operator");
-      return (await tx.getPlan(op.plan_id))!;
+    return this.withActivity(p, "verify", { operation_id: id }, async (act) => {
+      const plan = await this.tx(async (tx) => {
+        const op = await tx.getOperation(id);
+        if (!op) throw new VapError("NOT_FOUND", "operation not found");
+        act.grant_id = op.grant_id;
+        act.task_id = op.task_id;
+        act.plan_id = op.plan_id;
+        act.action_id = op.action_id;
+        if (!this.canRead(p, op.principal)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "operation not found");
+        }
+        if (!this.canAct(p, op.principal)) {
+          throw new VapError("FORBIDDEN", "verification requires the executing principal or an operator", { details: { denial_reason: "principal_mismatch" } });
+        }
+        return (await tx.getPlan(op.plan_id))!;
+      });
+      const selected = checkIds ? plan.required_checks.filter((c) => checkIds.includes(c.id)) : plan.required_checks;
+      if (selected.some((c) => c.method !== "human_judgment" && c.deadline_seconds > SYNC_VERIFY_MAX_SECONDS)) {
+        await this.tx((tx) => tx.enqueue("verify", id));
+        this.kickExecutor(id);
+        return { operation: await this.getOperationInternal(id), evidence: [] };
+      }
+      const running = this.syncVerifications.get(p.id) ?? 0;
+      if (running >= 2) {
+        throw new VapError("LIMIT_EXCEEDED", "too many concurrent verifications for this principal", {
+          status: 429,
+          retry: "retry_with_same_key",
+          details: { denial_reason: "limit_exceeded" },
+        });
+      }
+      this.syncVerifications.set(p.id, running + 1);
+      try {
+        return await this.verifyInternal(id, p.id, checkIds);
+      } finally {
+        const n = (this.syncVerifications.get(p.id) ?? 1) - 1;
+        if (n <= 0) this.syncVerifications.delete(p.id);
+        else this.syncVerifications.set(p.id, n);
+      }
     });
-    const selected = checkIds ? plan.required_checks.filter((c) => checkIds.includes(c.id)) : plan.required_checks;
-    if (selected.some((c) => c.method !== "human_judgment" && c.deadline_seconds > SYNC_VERIFY_MAX_SECONDS)) {
-      await this.tx((tx) => tx.enqueue("verify", id));
-      this.kickExecutor(id);
-      return { operation: await this.getOperationInternal(id), evidence: [] };
-    }
-    const running = this.syncVerifications.get(p.id) ?? 0;
-    if (running >= 2) throw new VapError("LIMIT_EXCEEDED", "too many concurrent verifications for this principal", { status: 429, retry: "retry_with_same_key" });
-    this.syncVerifications.set(p.id, running + 1);
-    try {
-      return await this.verifyInternal(id, p.id, checkIds);
-    } finally {
-      const n = (this.syncVerifications.get(p.id) ?? 1) - 1;
-      if (n <= 0) this.syncVerifications.delete(p.id);
-      else this.syncVerifications.set(p.id, n);
-    }
   }
 
   async verifyInternal(id: string, actor: string, checkIds: string[] | null): Promise<{ operation: Operation; evidence: Evidence[] }> {
@@ -1586,90 +2839,112 @@ export class Coordinator {
 
   /** Attributed human judgment. Recorded as such; never relabeled as deterministic verification. */
   async recordHumanEvidence(human: Principal, req: HumanEvidenceRequest): Promise<Evidence> {
-    if (!hasRole(human, "approver") && !hasRole(human, "operator")) throw new VapError("FORBIDDEN", "approver or operator role required");
-    return this.tx(async (tx) => {
-      const op = await tx.getOperation(req.operation_id, true);
-      if (!op) throw new VapError("NOT_FOUND", "operation not found");
-      if (op.principal === human.id) throw new VapError("FORBIDDEN", "the executing principal cannot judge its own operation");
-      const plan = (await tx.getPlan(op.plan_id))!;
-      const check = plan.required_checks.find((c) => c.id === req.check_id);
-      if (!check || check.method !== "human_judgment") throw new VapError("INVALID_ARGUMENT", "plan has no human_judgment check with that id");
-      const now = this.iso();
-      const ev: Evidence = {
-        protocol_version: PROTOCOL_VERSION,
-        id: newId("evd"),
-        operation_id: op.id,
-        task_id: op.task_id,
-        task_revision: plan.task_revision,
-        check_id: check.id,
-        item_index: null,
-        verifier_id: check.verifier_id,
-        verifier_version: "human",
-        method: "human_judgment",
-        observed_at: now,
-        result: req.result,
-        source: "human",
-        source_version: null,
-        freshness: "unknown",
-        observed_facts: { note: redactString(req.note, 1024) },
-        artifact_ref: null,
-        limitations: ["human judgment: attributed opinion, not deterministic verification"],
-        attributed_to: human.id,
-        independence: "human",
-        created_at: now,
-      };
-      await tx.insertEvidence(ev);
-      if (op.execution_status === "completed" || op.execution_status === "partial") {
-        op.verification_status = aggregateVerification(plan.required_checks, await tx.listEvidenceForOperation(op.id));
-        op.updated_at = now;
-        await tx.updateOperation(op);
-        await tx.appendEvent(op.id, "verification.result", human.id, { verification_status: op.verification_status, human_check: check.id, result: req.result });
-        await this.propagateRecovery(tx, op, human.id);
-      }
-      return ev;
+    return this.withActivity(human, "evidence.human", { operation_id: req.operation_id }, async (act) => {
+      if (!hasRole(human, "approver") && !hasRole(human, "operator")) throw new VapError("FORBIDDEN", "approver or operator role required");
+      return this.tx(async (tx) => {
+        const op = await tx.getOperation(req.operation_id, true);
+        if (!op) throw new VapError("NOT_FOUND", "operation not found");
+        act.grant_id = op.grant_id;
+        act.task_id = op.task_id;
+        act.plan_id = op.plan_id;
+        act.action_id = op.action_id;
+        if (op.principal === human.id) {
+          throw new VapError("FORBIDDEN", "the executing principal cannot judge its own operation", { details: { denial_reason: "self_approval" } });
+        }
+        const plan = (await tx.getPlan(op.plan_id))!;
+        const check = plan.required_checks.find((c) => c.id === req.check_id);
+        if (!check || check.method !== "human_judgment") throw new VapError("INVALID_ARGUMENT", "plan has no human_judgment check with that id");
+        const now = this.iso();
+        const ev: Evidence = {
+          protocol_version: PROTOCOL_VERSION,
+          id: newId("evd"),
+          operation_id: op.id,
+          task_id: op.task_id,
+          task_revision: plan.task_revision,
+          check_id: check.id,
+          item_index: null,
+          verifier_id: check.verifier_id,
+          verifier_version: "human",
+          method: "human_judgment",
+          observed_at: now,
+          result: req.result,
+          source: "human",
+          source_version: null,
+          freshness: "unknown",
+          observed_facts: { note: redactString(req.note, 1024) },
+          artifact_ref: null,
+          limitations: ["human judgment: attributed opinion, not deterministic verification"],
+          attributed_to: human.id,
+          independence: "human",
+          created_at: now,
+        };
+        await tx.insertEvidence(ev);
+        if (op.execution_status === "completed" || op.execution_status === "partial") {
+          op.verification_status = aggregateVerification(plan.required_checks, await tx.listEvidenceForOperation(op.id));
+          op.updated_at = now;
+          await tx.updateOperation(op);
+          await tx.appendEvent(op.id, "verification.result", human.id, { verification_status: op.verification_status, human_check: check.id, result: req.result });
+          await this.propagateRecovery(tx, op, human.id);
+        }
+        return ev;
+      });
     });
   }
 
   // ---------------------------------------------------------------- cancellation
 
   async cancel(p: Principal, id: string, reason: string | null): Promise<{ operation: Operation; note: string }> {
-    await this.tx(async (tx) => {
-      const op = await this.loadOperation(tx, p, id);
-      if (op.principal !== p.id && !hasRole(p, "operator")) throw new VapError("FORBIDDEN", "only the executing principal or an operator can cancel");
-    });
-    const workerId = `api-${newId("wk").slice(3)}`;
-    const fence = await this.tx((tx) => tx.acquireClaim(id, workerId, 10_000));
-    try {
-      return await this.tx(async (tx) => {
-        const op = (await tx.getOperation(id, true))!;
-        const now = this.iso();
-        if (["completed", "failed", "partial", "cancelled"].includes(op.execution_status)) {
-          return { operation: operationView(op), note: `operation is already ${op.execution_status}; cancellation has no effect and is never rollback` };
+    return this.withActivity(p, "cancel", { operation_id: id }, async (act) => {
+      await this.tx(async (tx) => {
+        const op = await tx.getOperation(id);
+        if (!op) throw new VapError("NOT_FOUND", "operation not found");
+        act.grant_id = op.grant_id;
+        act.task_id = op.task_id;
+        act.plan_id = op.plan_id;
+        act.action_id = op.action_id;
+        if (!this.canRead(p, op.principal)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "operation not found");
         }
-        await tx.appendEvent(op.id, "cancel.requested", p.id, { reason: reason ? redactString(reason, 512) : null });
-        if (op.execution_status === "queued" && fence !== null && (await tx.holdsClaim(id, fence))) {
-          const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
-          op.execution_status = "cancelled";
+        if (op.principal !== p.id && !hasRole(p, "operator")) {
+          throw new VapError("FORBIDDEN", "only the executing principal or an operator can cancel", { details: { denial_reason: "principal_mismatch" } });
+        }
+      });
+      const workerId = `api-${newId("wk").slice(3)}`;
+      const fence = await this.tx((tx) => tx.acquireClaim(id, workerId, 10_000));
+      try {
+        return await this.tx(async (tx) => {
+          const op = (await tx.getOperation(id, true))!;
+          const now = this.iso();
+          if (["completed", "failed", "partial", "cancelled"].includes(op.execution_status)) {
+            return { operation: operationView(op), note: `operation is already ${op.execution_status}; cancellation has no effect and is never rollback` };
+          }
+          await tx.appendEvent(op.id, "cancel.requested", p.id, { reason: reason ? redactString(reason, 512) : null });
+          if (op.execution_status === "queued" && fence !== null && (await tx.holdsClaim(id, fence))) {
+            const descriptor = this.registry.hasAction(op.action_id) ? this.registry.action(op.action_id).descriptor : null;
+            op.execution_status = "cancelled";
+            op.cancel_requested = true;
+            op.effects = this.notAppliedEffects(descriptor, "cancelled before submission");
+            settleCost(op, { released: true });
+            op.completed_at = now;
+            op.updated_at = now;
+            await tx.updateOperation(op);
+            await tx.appendEvent(op.id, "cancel.result", p.id, { effects: "none", note: "cancelled before submission" });
+            await this.propagateRecovery(tx, op, p.id);
+            return { operation: operationView(op), note: "cancelled before submission; no effects occurred" };
+          }
           op.cancel_requested = true;
-          op.effects = this.notAppliedEffects(descriptor, "cancelled before submission");
-          op.completed_at = now;
           op.updated_at = now;
           await tx.updateOperation(op);
-          await tx.appendEvent(op.id, "cancel.result", p.id, { effects: "none", note: "cancelled before submission" });
-          await this.propagateRecovery(tx, op, p.id);
-          return { operation: operationView(op), note: "cancelled before submission; no effects occurred" };
-        }
-        op.cancel_requested = true;
-        op.updated_at = now;
-        await tx.updateOperation(op);
-        return {
-          operation: operationView(op),
-          note: "cancellation requested; the worker stops at the next safe point and the outcome is then reconciled. Effects that already happened are not undone; cancellation is not rollback.",
-        };
-      });
-    } finally {
-      if (fence !== null) await this.tx((tx) => tx.releaseClaim(id, fence)).catch(() => {});
-    }
+          return {
+            operation: operationView(op),
+            note: "cancellation requested; the worker stops at the next safe point and the outcome is then reconciled. Effects that already happened are not undone; cancellation is not rollback.",
+          };
+        });
+      } finally {
+        if (fence !== null) await this.tx((tx) => tx.releaseClaim(id, fence)).catch(() => {});
+      }
+    });
   }
 
   // ---------------------------------------------------------------- recovery
@@ -1679,65 +2954,78 @@ export class Coordinator {
    * a separate plan and operation with its own evidence; the original history is preserved.
    */
   async recover(p: Principal, id: string, req: RecoverRequest): Promise<{ original: Operation; plan: Plan; operation: Operation | null }> {
-    const { op, plan } = await this.tx(async (tx) => {
-      const op = await this.loadOperation(tx, p, id);
-      if (op.principal !== p.id) throw new VapError("FORBIDDEN", "only the executing principal can request recovery");
-      return { op, plan: (await tx.getPlan(op.plan_id))! };
-    });
-    if (op.execution_status === "unknown" || op.execution_status === "running" || op.execution_status === "queued") {
-      throw new VapError("OUTCOME_UNKNOWN", "effects are not established; reconcile before recovery", { operationId: op.id });
-    }
-    if (!op.effects.some((e) => e.status === "applied")) throw new VapError("CONFLICT", "operation has no applied effects to recover", { operationId: op.id });
-    const { adapter, descriptor } = this.registry.action(op.action_id);
-    const mode = descriptor.recovery_modes.find((m) => m.mode === req.strategy);
-    if (!mode) throw new VapError("CAPABILITY_UNAVAILABLE", `action ${op.action_id} declares no ${req.strategy} recovery`);
-    const spec = await adapter.recover(operationView(op), planView(plan, this.evaluate(plan, null, null, [])), req.strategy, this.ctx(p.id, op.task_id, op.id, 15_000, []));
-    if (spec.checks.length === 0) throw new VapError("CAPABILITY_UNAVAILABLE", "recovery strategy provides no post-recovery checks");
-    // Idempotency and reconcile-first for recovery: a repeated request key returns the original
-    // recovery, and no new compensation starts while an earlier one is unresolved.
-    const keyDigest = this.requestKeyDigest(p.id, spec.action_id, req.request_key);
-    const replay = await this.tx(async (tx) => {
-      const existing = await tx.findOperationByRequestKey(keyDigest);
-      if (existing) {
-        if (existing.recovers_operation_id !== op.id) throw new VapError("KEY_REUSE_CONFLICT", "request key was already used for a different operation", { operationId: existing.id });
-        const existingPlan = (await tx.getPlan(existing.plan_id))!;
-        return { existing, view: this.planViewFor(existingPlan, await tx.getTask(existingPlan.task_id), await tx.getGrant(existingPlan.grant_id), await tx.listApprovalsForPlan(existingPlan.id)) };
-      }
-      for (const rid of op.recovery_operation_ids) {
-        const r = await tx.getOperation(rid);
-        if (r && ["queued", "running", "unknown"].includes(r.execution_status)) {
-          throw new VapError("OUTCOME_UNKNOWN", `earlier recovery ${rid} is ${r.execution_status}; reconcile it before requesting another`, { operationId: rid });
+    return this.withActivity(p, "recover", { operation_id: id }, async (act) => {
+      const { op, plan } = await this.tx(async (tx) => {
+        const op = await tx.getOperation(id);
+        if (!op) throw new VapError("NOT_FOUND", "operation not found");
+        act.grant_id = op.grant_id;
+        act.task_id = op.task_id;
+        act.plan_id = op.plan_id;
+        act.action_id = op.action_id;
+        if (!this.canRead(p, op.principal)) {
+          act.denial_reason = "principal_mismatch";
+          throw new VapError("NOT_FOUND", "operation not found");
         }
-      }
-      return null;
-    });
-    if (replay) return { original: await this.getOperationInternal(op.id), plan: replay.view, operation: operationView(replay.existing) };
-    const recoveryPlan = await this.preparePlan(
-      p,
-      { protocol_version: PROTOCOL_VERSION, task_id: op.task_id, action_id: spec.action_id, arguments: spec.arguments, check_ids: [] },
-      op.id,
-      spec.checks.map((c) => ({ ...c, provenance: "action_default" as const })),
-    );
-    await this.tx(async (tx) => {
-      const cur = (await tx.getOperation(op.id, true))!;
-      // Never overwrite running/unknown/succeeded: those reflect a recovery operation's state.
-      if (cur.recovery_status === "none" || cur.recovery_status === "failed") {
-        cur.recovery_status = "requested";
-        cur.updated_at = this.iso();
-        await tx.updateOperation(cur);
-      }
-      await tx.appendEvent(op.id, "recovery.requested", p.id, {
-        strategy: req.strategy,
-        recovery_plan_id: recoveryPlan.id,
-        covered_effects: spec.covered_effects.length,
-        uncovered_effects: spec.uncovered_effects,
+        if (op.principal !== p.id) {
+          throw new VapError("FORBIDDEN", "only the executing principal can request recovery", { details: { denial_reason: "principal_mismatch" } });
+        }
+        return { op, plan: (await tx.getPlan(op.plan_id))! };
       });
+      if (op.execution_status === "unknown" || op.execution_status === "running" || op.execution_status === "queued") {
+        throw new VapError("OUTCOME_UNKNOWN", "effects are not established; reconcile before recovery", { operationId: op.id });
+      }
+      if (!op.effects.some((e) => e.status === "applied")) throw new VapError("CONFLICT", "operation has no applied effects to recover", { operationId: op.id });
+      const { adapter, descriptor } = this.registry.action(op.action_id);
+      const mode = descriptor.recovery_modes.find((m) => m.mode === req.strategy);
+      if (!mode) throw new VapError("CAPABILITY_UNAVAILABLE", `action ${op.action_id} declares no ${req.strategy} recovery`);
+      const spec = await adapter.recover(operationView(op), planView(plan, this.evaluate(plan, null, null, [])), req.strategy, this.ctx(p.id, op.task_id, op.id, 15_000, []));
+      if (spec.checks.length === 0) throw new VapError("CAPABILITY_UNAVAILABLE", "recovery strategy provides no post-recovery checks");
+      // Idempotency and reconcile-first for recovery: a repeated request key returns the original
+      // recovery, and no new compensation starts while an earlier one is unresolved.
+      const keyDigest = this.requestKeyDigest(p.id, spec.action_id, req.request_key);
+      const replay = await this.tx(async (tx) => {
+        const existing = await tx.findOperationByRequestKey(keyDigest);
+        if (existing) {
+          if (existing.recovers_operation_id !== op.id) throw new VapError("KEY_REUSE_CONFLICT", "request key was already used for a different operation", { operationId: existing.id });
+          const existingPlan = (await tx.getPlan(existing.plan_id))!;
+          return { existing, view: this.planViewFor(existingPlan, await tx.getTask(existingPlan.task_id), await tx.getGrant(existingPlan.grant_id), await tx.listApprovalsForPlan(existingPlan.id)) };
+        }
+        for (const rid of op.recovery_operation_ids) {
+          const r = await tx.getOperation(rid);
+          if (r && ["queued", "running", "unknown"].includes(r.execution_status)) {
+            throw new VapError("OUTCOME_UNKNOWN", `earlier recovery ${rid} is ${r.execution_status}; reconcile it before requesting another`, { operationId: rid });
+          }
+        }
+        return null;
+      });
+      if (replay) return { original: await this.getOperationInternal(op.id), plan: replay.view, operation: operationView(replay.existing) };
+      const recoveryPlan = await this.preparePlan(
+        p,
+        { protocol_version: PROTOCOL_VERSION, task_id: op.task_id, action_id: spec.action_id, arguments: spec.arguments, check_ids: [] },
+        op.id,
+        spec.checks.map((c) => ({ ...c, provenance: "action_default" as const })),
+      );
+      await this.tx(async (tx) => {
+        const cur = (await tx.getOperation(op.id, true))!;
+        // Never overwrite running/unknown/succeeded: those reflect a recovery operation's state.
+        if (cur.recovery_status === "none" || cur.recovery_status === "failed") {
+          cur.recovery_status = "requested";
+          cur.updated_at = this.iso();
+          await tx.updateOperation(cur);
+        }
+        await tx.appendEvent(op.id, "recovery.requested", p.id, {
+          strategy: req.strategy,
+          recovery_plan_id: recoveryPlan.id,
+          covered_effects: spec.covered_effects.length,
+          uncovered_effects: spec.uncovered_effects,
+        });
+      });
+      let recoveryOp: Operation | null = null;
+      if (recoveryPlan.status === "prepared") {
+        recoveryOp = (await this.submitOperation(p, { protocol_version: PROTOCOL_VERSION, plan_id: recoveryPlan.id, request_key: req.request_key })).operation;
+      }
+      return { original: await this.getOperationInternal(op.id), plan: recoveryPlan, operation: recoveryOp };
     });
-    let recoveryOp: Operation | null = null;
-    if (recoveryPlan.status === "prepared") {
-      recoveryOp = (await this.submitOperation(p, { protocol_version: PROTOCOL_VERSION, plan_id: recoveryPlan.id, request_key: req.request_key })).operation;
-    }
-    return { original: await this.getOperationInternal(op.id), plan: recoveryPlan, operation: recoveryOp };
   }
 
   // ---------------------------------------------------------------- sweeper
@@ -1829,4 +3117,24 @@ function isUniqueViolation(e: unknown): boolean {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function settleCost(op: StoredOperation, opts: { released?: boolean; actualCost?: CostLimit | null }): void {
+  if (opts.released) {
+    if (op.cost) op.cost = { unit: op.cost.unit, reserved: 0, actual: 0, settled: true };
+    return;
+  }
+  if (opts.actualCost) {
+    if (op.cost && op.cost.unit === opts.actualCost.unit) {
+      op.cost = { unit: op.cost.unit, reserved: op.cost.reserved, actual: opts.actualCost.amount, settled: true };
+    } else if (!op.cost) {
+      op.cost = { unit: opts.actualCost.unit, reserved: 0, actual: opts.actualCost.amount, settled: true };
+    } else {
+      op.cost = { unit: op.cost.unit, reserved: op.cost.reserved, actual: op.cost.reserved, settled: true };
+    }
+    return;
+  }
+  if (op.cost && !op.cost.settled) {
+    op.cost = { unit: op.cost.unit, reserved: op.cost.reserved, actual: op.cost.reserved, settled: true };
+  }
 }

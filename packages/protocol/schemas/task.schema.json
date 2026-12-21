@@ -17,6 +17,9 @@
     "requirements": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/statement" } },
     "assumptions": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/statement" } },
     "required_checks": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/check" } },
+    "max_cost": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] },
+    "suspended_at": { "$ref": "common.schema.json#/$defs/nullable_timestamp" },
+    "suspension_reason": { "type": ["string", "null"], "maxLength": 512 },
     "created_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "revised_at": { "$ref": "common.schema.json#/$defs/timestamp" },
     "extensions": { "$ref": "common.schema.json#/$defs/extensions" }

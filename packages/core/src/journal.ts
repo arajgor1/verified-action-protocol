@@ -1,4 +1,6 @@
 import type {
+  ActivityRecord,
+  ActivityResult,
   Approval,
   Effect,
   EventType,
@@ -6,6 +8,7 @@ import type {
   ExecutionStatus,
   Grant,
   Operation,
+  OperationCost,
   OperationEvent,
   Plan,
   RecoveryStatus,
@@ -23,6 +26,7 @@ export type StoredPlan = Omit<Plan, "protocol_version" | "status" | "status_reas
   frozen: Record<string, unknown> | null;
   affected_resources: string[];
   item_count: number | null;
+  grant_chain_digest?: string | null;
 };
 
 /** Operation as persisted. outcome and unresolved are derived on read. */
@@ -54,6 +58,7 @@ export interface StoredOperation {
   submitted_at: string | null;
   completed_at: string | null;
   row_revision: number;
+  cost?: OperationCost | null;
 }
 
 export interface AttemptRow {
@@ -85,10 +90,36 @@ export interface OperationFilter {
   limit: number;
 }
 
+export interface ActivityFilter {
+  principal?: string;
+  grant_id?: string;
+  task_id?: string;
+  flagged?: boolean;
+  result?: ActivityResult;
+  limit: number;
+}
+
 export interface TombstoneRow {
   request_key_digest: string;
   operation_id: string;
   expired_at: string;
+}
+
+export interface IssuedCredentialRow {
+  jti: string;
+  grant_id: string | null;
+  issuer: string;
+  subject: string;
+  audience: string;
+  authorized_by: string;
+  parent_jti: string | null;
+  parent_issuer: string | null;
+  parent_digest: string | null;
+  chain_digest: string;
+  max_delegation_depth: number;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
 }
 
 /**
@@ -107,15 +138,27 @@ export interface JournalTx {
   listGrants(principal: string | null): Promise<Grant[]>;
   revokeGrant(id: string, at: string): Promise<Grant | null>;
 
+  // issued credentials (ADR 0009; metadata only, never raw JWS)
+  insertIssuedCredential(row: IssuedCredentialRow): Promise<void>;
+  getIssuedCredential(jti: string): Promise<IssuedCredentialRow | null>;
+  listIssuedCredentials(grantId?: string): Promise<IssuedCredentialRow[]>;
+  revokeIssuedCredential(jti: string, at: string): Promise<boolean>;
+  /** Unexpired revoked credentials, at most `limit` rows (callers ask for one more than they accept). */
+  listActiveRevokedCredentials(nowIso: string, limit: number): Promise<{ jti: string; expires_at: string }[]>;
+
   // tasks
   insertTask(task: Task): Promise<void>;
   /** Compare-and-set on contract_revision; also appends to task_revisions. */
   reviseTask(task: Task, expectedRevision: number): Promise<boolean>;
   getTask(id: string): Promise<Task | null>;
+  listTaskRevisions(taskId: string): Promise<Task[]>;
+  suspendTask(id: string, at: string, reason: string): Promise<Task | null>;
+  resumeTask(id: string): Promise<Task | null>;
 
   // plans
   insertPlan(plan: StoredPlan): Promise<void>;
   getPlan(id: string): Promise<StoredPlan | null>;
+  listPlansForTask(taskId: string, limit?: number): Promise<StoredPlan[]>;
 
   // approvals
   insertApproval(approval: Approval): Promise<void>;
@@ -136,6 +179,18 @@ export interface JournalTx {
   listOperations(filter: OperationFilter): Promise<StoredOperation[]>;
   countOperationsForGrant(grantId: string, unresolvedOnly: boolean): Promise<number>;
   listRunningOperationsForGrant(grantId: string): Promise<StoredOperation[]>;
+  /** Exact micro-unit sum of reserved (unsettled) + actual (settled) cost for a grant and unit. */
+  sumCostForGrant(grantId: string, unit: string): Promise<bigint>;
+  /** Exact micro-unit sum of reserved (unsettled) + actual (settled) cost for a task and unit. */
+  sumCostForTask(taskId: string, unit: string): Promise<bigint>;
+
+  // activity (append-only)
+  insertActivity(record: ActivityRecord): Promise<void>;
+  listActivity(filter: ActivityFilter): Promise<ActivityRecord[]>;
+  /** Counts non-synthetic denied activity rows for (grant, principal) strictly after sinceIso. */
+  countRecentDenials(grantId: string, principal: string, sinceIso: string): Promise<number>;
+  /** Timestamp of the most recent principal.denials_repeated flag row at or after sinceIso, if any. */
+  lastRepeatedDenialsFlagAt(grantId: string, principal: string, sinceIso: string): Promise<string | null>;
 
   // attempts
   insertAttempt(row: AttemptRow): Promise<void>;

@@ -16,6 +16,7 @@
         "requirements": { "type": "array", "maxItems": 64, "items": { "$ref": "task.schema.json#/$defs/statement" } },
         "assumptions": { "type": "array", "maxItems": 64, "items": { "$ref": "task.schema.json#/$defs/statement" } },
         "required_checks": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/check" } },
+        "max_cost": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] },
         "extensions": { "$ref": "common.schema.json#/$defs/extensions" }
       }
     },
@@ -192,7 +193,8 @@
               "action": { "$ref": "action.schema.json" },
               "permitted": { "type": "boolean" },
               "requires_approval": { "type": "boolean" },
-              "blockers": { "type": "array", "items": { "type": "string", "maxLength": 512 } }
+              "blockers": { "type": "array", "items": { "type": "string", "maxLength": 512 } },
+              "denial_reasons": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/denial_reason" } }
             }
           }
         }
@@ -309,6 +311,33 @@
             "explanation": { "type": "string", "maxLength": 1024 }
           }
         },
+        "authority": {
+          "description": "Authority binding for this operation. For credential-backed grants, records issuers, jtis and chain digest.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["grant_id", "plan_id", "approval_id", "principal", "credential_chain"],
+          "properties": {
+            "grant_id": { "$ref": "common.schema.json#/$defs/id" },
+            "plan_id": { "$ref": "common.schema.json#/$defs/id" },
+            "approval_id": { "anyOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }] },
+            "principal": { "$ref": "common.schema.json#/$defs/principal" },
+            "credential_chain": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["issuers", "jtis", "digest"],
+                  "properties": {
+                    "issuers": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "format": "uri", "maxLength": 512 } },
+                    "jtis": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+                    "digest": { "$ref": "common.schema.json#/$defs/sha256_digest" }
+                  }
+                },
+                { "type": "null" }
+              ]
+            }
+          }
+        },
         "generated_at": { "$ref": "common.schema.json#/$defs/timestamp" }
       }
     },
@@ -401,7 +430,10 @@
             "default_plan_ttl_seconds": { "type": "integer" },
             "request_key_retention_seconds": { "type": "integer" }
           }
-        }
+        },
+        "issuer": { "type": ["string", "null"], "maxLength": 512 },
+        "jwks_uri": { "type": ["string", "null"], "maxLength": 512 },
+        "status_uri": { "type": ["string", "null"], "maxLength": 512 }
       }
     },
     "error_response": {
@@ -411,6 +443,213 @@
       "properties": {
         "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
         "error": { "$ref": "common.schema.json#/$defs/error" }
+      }
+    },
+    "task_resume_request": {
+      "description": "Operator-only. Resumes a task suspended after repeated denials.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "note": { "type": "string", "maxLength": 1024 }
+      }
+    },
+    "activity_list_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "activity"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "activity": { "type": "array", "items": { "$ref": "activity.schema.json" } }
+      }
+    },
+    "lineage_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "goal", "owner", "grant_id", "contract_revision", "verified_complete", "suspended_at", "operations", "denials", "cost", "limits"],
+      "properties": {
+        "task_id": { "$ref": "common.schema.json#/$defs/id" },
+        "goal": { "type": "string", "maxLength": 2048 },
+        "owner": { "$ref": "common.schema.json#/$defs/principal" },
+        "grant_id": { "$ref": "common.schema.json#/$defs/id" },
+        "contract_revision": { "type": "integer", "minimum": 1 },
+        "verified_complete": { "type": "boolean" },
+        "suspended_at": { "$ref": "common.schema.json#/$defs/nullable_timestamp" },
+        "operations": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "verified", "unknown", "failed", "partial", "other"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "verified": { "type": "integer", "minimum": 0 },
+            "unknown": { "type": "integer", "minimum": 0 },
+            "failed": { "type": "integer", "minimum": 0 },
+            "partial": { "type": "integer", "minimum": 0 },
+            "other": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "denials": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total", "flagged", "by_reason"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "flagged": { "type": "integer", "minimum": 0 },
+            "by_reason": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+          }
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unit", "cap", "reserved", "spent"],
+              "properties": {
+                "unit": { "$ref": "common.schema.json#/$defs/cost_unit" },
+                "cap": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_amount" }, { "type": "null" }] },
+                "reserved": { "$ref": "common.schema.json#/$defs/cost_amount" },
+                "spent": { "$ref": "common.schema.json#/$defs/cost_amount" }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["operations_used", "max_operations"],
+          "properties": {
+            "operations_used": { "type": "integer", "minimum": 0 },
+            "max_operations": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        }
+      }
+    },
+    "lineage_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "task_id", "format", "generated_at", "summary"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "task_id": { "$ref": "common.schema.json#/$defs/id" },
+        "format": { "$ref": "common.schema.json#/$defs/lineage_format" },
+        "generated_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "prov": { "type": "object" },
+        "mermaid": { "type": "string", "maxLength": 524288 },
+        "summary": { "$ref": "#/$defs/lineage_summary" },
+        "signature": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+          "maxLength": 524288
+        },
+        "issuer": { "type": "string", "format": "uri", "maxLength": 512 },
+        "kid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "credential_mint_request": {
+      "description": "Operator-only. Mints a root Ed25519 grant credential from an existing local grant.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "audience"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "audience": { "type": "string", "format": "uri", "maxLength": 512, "pattern": "^[^*]+$" },
+        "expires_in_seconds": { "type": "integer", "minimum": 10, "maximum": 86400 },
+        "max_delegation_depth": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowed_actions": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/action_pattern" } },
+            "allowed_targets": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/resource_pattern" } },
+            "risk_ceiling": { "$ref": "common.schema.json#/$defs/risk_tier" },
+            "preauthorized_actions": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/action_pattern" } },
+            "max_items_per_operation": { "type": ["integer", "null"], "minimum": 1 },
+            "max_cost": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] }
+          }
+        }
+      }
+    },
+    "credential_mint_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "jti", "grant_id", "issuer", "subject", "audience", "expires_at", "max_delegation_depth", "credential", "chain", "chain_digest"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "jti": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "grant_id": { "$ref": "common.schema.json#/$defs/id" },
+        "issuer": { "type": "string", "format": "uri", "maxLength": 512 },
+        "subject": { "$ref": "common.schema.json#/$defs/principal" },
+        "audience": { "type": "string", "format": "uri", "maxLength": 512 },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "max_delegation_depth": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "credential": { "$ref": "common.schema.json#/$defs/compact_jws" },
+        "chain": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "common.schema.json#/$defs/compact_jws" } },
+        "chain_digest": { "$ref": "common.schema.json#/$defs/sha256_digest" }
+      }
+    },
+    "credential_accept_request": {
+      "description": "Presents a grant credential delegation chain (root first) to obtain a local grant scoped by the intersection of the chain and local trust caps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "chain"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "chain": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "common.schema.json#/$defs/compact_jws" } }
+      }
+    },
+    "credential_accept_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "grant", "chain_digest"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "grant": { "$ref": "grant.schema.json" },
+        "chain_digest": { "$ref": "common.schema.json#/$defs/sha256_digest" }
+      }
+    },
+    "credential_delegate_request": {
+      "description": "Mints a narrower child credential link from a presented chain (must belong to the caller and allow delegation).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "chain", "subject", "audience"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "chain": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "$ref": "common.schema.json#/$defs/compact_jws" } },
+        "subject": { "$ref": "common.schema.json#/$defs/principal" },
+        "audience": { "type": "string", "format": "uri", "maxLength": 512, "pattern": "^[^*]+$" },
+        "expires_in_seconds": { "type": "integer", "minimum": 10, "maximum": 86400 },
+        "max_delegation_depth": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowed_actions": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/action_pattern" } },
+            "allowed_targets": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/resource_pattern" } },
+            "risk_ceiling": { "$ref": "common.schema.json#/$defs/risk_tier" },
+            "preauthorized_actions": { "type": "array", "maxItems": 64, "items": { "$ref": "common.schema.json#/$defs/action_pattern" } },
+            "max_items_per_operation": { "type": ["integer", "null"], "minimum": 1 },
+            "max_cost": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] }
+          }
+        }
+      }
+    },
+    "credential_delegate_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol_version", "jti", "issuer", "subject", "audience", "expires_at", "max_delegation_depth", "credential", "chain", "chain_digest"],
+      "properties": {
+        "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+        "jti": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "issuer": { "type": "string", "format": "uri", "maxLength": 512 },
+        "subject": { "$ref": "common.schema.json#/$defs/principal" },
+        "audience": { "type": "string", "format": "uri", "maxLength": 512 },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "max_delegation_depth": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "credential": { "$ref": "common.schema.json#/$defs/compact_jws" },
+        "chain": { "type": "array", "minItems": 2, "maxItems": 4, "items": { "$ref": "common.schema.json#/$defs/compact_jws" } },
+        "chain_digest": { "$ref": "common.schema.json#/$defs/sha256_digest" }
       }
     }
   }

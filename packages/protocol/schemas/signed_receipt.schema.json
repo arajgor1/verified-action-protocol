@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vap.invalid/0.1/signed_receipt.schema.json",
+  "title": "SignedReceipt",
+  "description": "Operation receipt accompanied by a compact Ed25519 JWS (typ: vap-receipt+jwt) over the canonical receipt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol_version", "receipt", "signature", "issuer", "kid"],
+  "properties": {
+    "protocol_version": { "$ref": "common.schema.json#/$defs/protocol_version" },
+    "receipt": { "$ref": "messages.schema.json#/$defs/receipt" },
+    "signature": { "$ref": "common.schema.json#/$defs/compact_jws" },
+    "issuer": { "type": "string", "format": "uri", "maxLength": 512 },
+    "kid": { "type": "string", "minLength": 1, "maxLength": 128 }
+  }
+}

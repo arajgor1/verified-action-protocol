@@ -3,16 +3,20 @@
 // validating every runtime payload against the schemas (see ADR-0003).
 
 import type {
+  ActivityResult,
   CheckMethod,
   CheckResult,
+  DenialReason,
   EffectStatus,
   ErrorCode,
   EventType,
   ExecutionStatus,
+  LineageFormat,
   Outcome,
   PlanStatus,
   PredicateOp,
   PreviewFidelity,
+  ProtocolVersion,
   RecoveryMode,
   RecoveryStatus,
   RetryDisposition,
@@ -98,8 +102,47 @@ export interface TaskScope {
   resources: string[];
 }
 
+export interface CostEstimateSpec {
+  unit: string;
+  per_call: number;
+  per_item: number;
+}
+
+export interface CostLimit {
+  unit: string;
+  amount: number;
+}
+
+export interface OperationCost {
+  unit: string;
+  reserved: number;
+  actual: number | null;
+  settled: boolean;
+}
+
+export interface ActivityRecord {
+  protocol_version: ProtocolVersion;
+  id: string;
+  at: string;
+  principal: string;
+  method: string;
+  grant_id: string | null;
+  task_id: string | null;
+  plan_id: string | null;
+  operation_id: string | null;
+  action_id: string | null;
+  resources: string[];
+  arguments_digest: string | null;
+  arguments_bytes: number | null;
+  result: ActivityResult;
+  error_code: ErrorCode | null;
+  denial_reason: DenialReason | null;
+  flagged: boolean;
+  detail: string | null;
+}
+
 export interface Task {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   contract_revision: number;
   goal: string;
@@ -109,13 +152,16 @@ export interface Task {
   requirements: Statement[];
   assumptions: Statement[];
   required_checks: Check[];
+  max_cost?: CostLimit | null;
+  suspended_at?: string | null;
+  suspension_reason?: string | null;
   created_at: string;
   revised_at: string;
   extensions?: Extensions;
 }
 
 export interface Observation {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   resource_uri: string;
   observed_at: string;
@@ -142,7 +188,7 @@ export interface RecoveryModeDescriptor {
 }
 
 export interface ActionDescriptor {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   title: string;
   description?: string;
@@ -157,6 +203,7 @@ export interface ActionDescriptor {
   recovery_modes: RecoveryModeDescriptor[];
   plan_ttl_seconds: number;
   limits?: { max_items?: number | null };
+  cost?: CostEstimateSpec | null;
   extensions?: Extensions;
 }
 
@@ -175,7 +222,7 @@ export interface Preview {
 export type ApprovalState = "not_required" | "pending" | "approved" | "denied" | "expired" | "consumed";
 
 export interface Plan {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   task_id: string;
   task_revision: number;
@@ -197,11 +244,12 @@ export interface Plan {
   status_reasons?: string[];
   approval: { required: boolean; reason: string | null; state: ApprovalState; approval_id: string | null };
   recovery_of: string | null;
+  cost_estimate?: CostLimit | null;
   extensions?: Extensions;
 }
 
 export interface Operation {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   plan_id: string;
   task_id: string;
@@ -226,6 +274,7 @@ export interface Operation {
   submitted_at: string | null;
   completed_at: string | null;
   row_revision: number;
+  cost?: OperationCost | null;
   extensions?: Extensions;
 }
 
@@ -236,7 +285,7 @@ export interface ArtifactRef {
 }
 
 export interface Evidence {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   operation_id: string;
   task_id: string;
@@ -260,14 +309,81 @@ export interface Evidence {
   extensions?: Extensions;
 }
 
+export interface CredentialScope {
+  allowed_actions: string[];
+  allowed_targets: string[];
+  risk_ceiling: RiskTier;
+  preauthorized_actions: string[];
+  max_items_per_operation: number | null;
+  max_cost?: CostLimit | null;
+}
+
+export interface CredentialParentRef {
+  iss: string;
+  jti: string;
+  digest: string;
+}
+
+export interface GrantCredentialClaims {
+  iss: string;
+  sub: string;
+  aud: string;
+  iat: number;
+  nbf: number;
+  exp: number;
+  jti: string;
+  vap: {
+    authorized_by: string;
+    scope: CredentialScope;
+    max_delegation_depth: number;
+    parent: CredentialParentRef | null;
+    status: string;
+  };
+}
+
+export interface StatusListEntry {
+  jti: string;
+  exp: number;
+}
+
+export interface StatusListPayload {
+  iss: string;
+  iat: number;
+  exp: number;
+  revoked: StatusListEntry[];
+}
+
+export interface CredentialLinkSummary {
+  iss: string;
+  sub: string;
+  aud: string;
+  jti: string;
+  authorized_by: string;
+  digest: string;
+  exp: number;
+  max_delegation_depth: number;
+  status: string;
+}
+
+export type GrantSource =
+  | { kind: "local" }
+  | {
+      kind: "credential";
+      chain_digest: string;
+      issuers: string[];
+      jtis: string[];
+      links: CredentialLinkSummary[];
+    };
+
 export interface GrantLimits {
   max_operations: number | null;
   max_items_per_operation: number | null;
   max_concurrent_operations: number | null;
+  max_cost?: CostLimit | null;
 }
 
 export interface Grant {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   principal: string;
   allowed_actions: string[];
@@ -280,11 +396,12 @@ export interface Grant {
   revoked_at: string | null;
   issuer: string;
   created_at: string;
+  source?: GrantSource | null;
   extensions?: Extensions;
 }
 
 export interface Approval {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   id: string;
   plan_id: string;
   plan_digest: string;
@@ -299,7 +416,7 @@ export interface Approval {
 }
 
 export interface OperationEvent {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   operation_id: string;
   sequence: number;
   type: EventType;
@@ -319,8 +436,20 @@ export interface ReceiptCheck {
   item_index: number | null;
 }
 
+export interface ReceiptAuthority {
+  grant_id: string;
+  plan_id: string;
+  approval_id: string | null;
+  principal: string;
+  credential_chain: {
+    issuers: string[];
+    jtis: string[];
+    digest: string;
+  } | null;
+}
+
 export interface Receipt {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   operation_id: string;
   task_id: string;
   action_id: string;
@@ -334,7 +463,16 @@ export interface Receipt {
   unverified_effects: string[];
   recovery: { modes: RecoveryMode[]; available: boolean; status: RecoveryStatus; recovery_operation_ids: string[] };
   retry_guidance: { disposition: RetryDisposition; explanation: string };
+  authority?: ReceiptAuthority;
   generated_at: string;
+}
+
+export interface SignedReceipt {
+  protocol_version: ProtocolVersion;
+  receipt: Receipt;
+  signature: string;
+  issuer: string;
+  kid: string;
 }
 
 export interface TaskOutcomeCheck {
@@ -346,7 +484,7 @@ export interface TaskOutcomeCheck {
 }
 
 export interface TaskOutcome {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   task_id: string;
   contract_revision: number;
   verified_complete: boolean;
@@ -361,10 +499,11 @@ export interface ActionListEntry {
   permitted: boolean;
   requires_approval: boolean;
   blockers: string[];
+  denial_reasons?: DenialReason[];
 }
 
 export interface InfoResponse {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   api_version: "v1";
   supported_protocol_versions: string[];
   build: { version: string; commit: string | null; image_digest: string | null };
@@ -381,6 +520,9 @@ export interface InfoResponse {
     default_plan_ttl_seconds: number;
     request_key_retention_seconds: number;
   };
+  issuer?: string | null;
+  jwks_uri?: string | null;
+  status_uri?: string | null;
 }
 
 export type ReconcileResolution =
@@ -395,18 +537,24 @@ export type ReconcileResolution =
 
 // Request bodies
 export interface TaskCreateRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   goal: string;
   grant_id: string;
   scope: TaskScope;
   requirements?: Statement[];
   assumptions?: Statement[];
   required_checks: Check[];
+  max_cost?: CostLimit | null;
   extensions?: Extensions;
 }
 
+export interface TaskResumeRequest {
+  protocol_version: ProtocolVersion;
+  note?: string;
+}
+
 export interface TaskReviseRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   expected_revision: number;
   goal?: string;
   requirements?: Statement[];
@@ -415,7 +563,7 @@ export interface TaskReviseRequest {
 }
 
 export interface ObservationRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   task_id: string;
   resource_uri: string;
   cursor?: string | null;
@@ -423,7 +571,7 @@ export interface ObservationRequest {
 }
 
 export interface PlanCreateRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   task_id: string;
   action_id: string;
   arguments: Record<string, unknown>;
@@ -431,13 +579,13 @@ export interface PlanCreateRequest {
 }
 
 export interface OperationCreateRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   plan_id: string;
   request_key: string;
 }
 
 export interface GrantCreateRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   principal: string;
   allowed_actions: string[];
   allowed_targets: string[];
@@ -448,7 +596,7 @@ export interface GrantCreateRequest {
 }
 
 export interface ApprovalCreateRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   plan_id: string;
   plan_digest: string;
   decision: "approved" | "denied";
@@ -457,22 +605,151 @@ export interface ApprovalCreateRequest {
 }
 
 export interface RecoverRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   strategy: RecoveryMode;
   request_key: string;
 }
 
 export interface OperatorResolutionRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   execution_status: "completed" | "failed" | "partial";
   effects?: Effect[];
   note: string;
 }
 
 export interface HumanEvidenceRequest {
-  protocol_version: "0.1";
+  protocol_version: ProtocolVersion;
   operation_id: string;
   check_id: string;
   result: CheckResult;
   note: string;
+}
+
+// W3C PROV-JSON lineage types (ADR 0010)
+export type ProvScalar = string | number | boolean | { $: string; type: string };
+export type ProvAttributeValue = ProvScalar | ProvScalar[];
+export type ProvAttributes = Record<string, ProvAttributeValue>;
+
+export interface ProvDocument {
+  prefix: Record<string, string>;
+  agent?: Record<string, ProvAttributes>;
+  entity?: Record<string, ProvAttributes>;
+  activity?: Record<string, ProvAttributes>;
+  wasGeneratedBy?: Record<string, ProvAttributes>;
+  used?: Record<string, ProvAttributes>;
+  wasAssociatedWith?: Record<string, ProvAttributes>;
+  wasAttributedTo?: Record<string, ProvAttributes>;
+  actedOnBehalfOf?: Record<string, ProvAttributes>;
+  wasDerivedFrom?: Record<string, ProvAttributes>;
+}
+
+export interface LineageSummary {
+  task_id: string;
+  goal: string;
+  owner: string;
+  grant_id: string;
+  contract_revision: number;
+  verified_complete: boolean;
+  suspended_at: string | null;
+  operations: {
+    total: number;
+    verified: number;
+    unknown: number;
+    failed: number;
+    partial: number;
+    other: number;
+  };
+  denials: {
+    total: number;
+    flagged: number;
+    by_reason: Record<string, number>;
+  };
+  cost: {
+    unit: string;
+    cap: number | null;
+    reserved: number;
+    spent: number;
+  } | null;
+  limits: {
+    operations_used: number;
+    max_operations: number | null;
+  };
+}
+
+export interface LineageResponse {
+  protocol_version: ProtocolVersion;
+  task_id: string;
+  format: LineageFormat;
+  generated_at: string;
+  prov?: ProvDocument;
+  mermaid?: string;
+  summary: LineageSummary;
+  signature?: string;
+  issuer?: string;
+  kid?: string;
+}
+
+export interface CredentialScopeOverride {
+  allowed_actions?: string[];
+  allowed_targets?: string[];
+  risk_ceiling?: RiskTier;
+  preauthorized_actions?: string[];
+  max_items_per_operation?: number | null;
+  max_cost?: CostLimit | null;
+}
+
+export interface CredentialMintRequest {
+  protocol_version: ProtocolVersion;
+  audience: string;
+  expires_in_seconds?: number;
+  max_delegation_depth?: number;
+  scope?: CredentialScopeOverride;
+}
+
+export interface CredentialMintResponse {
+  protocol_version: ProtocolVersion;
+  jti: string;
+  grant_id: string;
+  issuer: string;
+  subject: string;
+  audience: string;
+  expires_at: string;
+  max_delegation_depth: number;
+  credential: string;
+  chain: string[];
+  chain_digest: string;
+}
+
+export interface CredentialAcceptRequest {
+  protocol_version: ProtocolVersion;
+  chain: string[];
+}
+
+export interface CredentialAcceptResponse {
+  protocol_version: ProtocolVersion;
+  grant: Grant;
+  chain_digest: string;
+}
+
+export interface CredentialDelegateRequest {
+  protocol_version: ProtocolVersion;
+  chain: string[];
+  subject: string;
+  audience: string;
+  expires_in_seconds?: number;
+  max_delegation_depth?: number;
+  scope?: CredentialScopeOverride;
+}
+
+export interface CredentialDelegateResponse {
+  protocol_version: ProtocolVersion;
+  jti: string;
+  issuer: string;
+  subject: string;
+  audience: string;
+  expires_at: string;
+  max_delegation_depth: number;
+  credential: string;
+  chain: string[];
+  chain_digest: string;
 }

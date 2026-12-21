@@ -1,8 +1,8 @@
 {
   "name": "vap-monorepo",
-  "version": "0.1.0-rc.1",
+  "version": "0.2.0-rc.1",
   "private": true,
-  "description": "Verified Action Protocol (VAP) v0.1 reference runtime and protocol",
+  "description": "Verified Action Protocol (VAP) v0.2 reference runtime and protocol",
   "license": "Apache-2.0",
   "type": "module",
   "packageManager": "npm@11.6.4",
@@ -11,6 +11,7 @@
   },
   "workspaces": [
     "packages/protocol",
+    "packages/credentials",
     "packages/core",
     "packages/store-postgres",
     "packages/sdk",

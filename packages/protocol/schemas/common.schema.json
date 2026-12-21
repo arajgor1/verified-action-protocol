@@ -4,7 +4,7 @@
   "title": "VAP common definitions",
   "description": "Shared definitions for Verified Action Protocol 0.1. The .invalid host is a reserved, non-resolvable identifier namespace; schemas are distributed with the package, never fetched.",
   "$defs": {
-    "protocol_version": { "type": "string", "const": "0.1" },
+    "protocol_version": { "type": "string", "enum": ["0.1", "0.2"] },
     "id": { "type": "string", "pattern": "^[a-z]{2,8}_[A-Za-z0-9_-]{8,64}$", "maxLength": 80 },
     "timestamp": { "type": "string", "format": "date-time", "maxLength": 40 },
     "nullable_timestamp": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
@@ -99,6 +99,10 @@
         "OUTCOME_UNKNOWN",
         "CONFLICT",
         "UNSUPPORTED_PROTOCOL_VERSION",
+        "CREDENTIAL_INVALID",
+        "ISSUER_UNTRUSTED",
+        "CREDENTIAL_REVOKED",
+        "CREDENTIAL_STATUS_UNAVAILABLE",
         "UNAVAILABLE",
         "INTERNAL"
       ]
@@ -220,6 +224,114 @@
         "operation_id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "details": { "type": "object", "maxProperties": 32 },
         "evidence_refs": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/id" } }
+      }
+    },
+    "denial_reason": {
+      "type": "string",
+      "enum": [
+        "principal_mismatch",
+        "grant_revoked",
+        "grant_expired",
+        "action_not_in_grant",
+        "action_not_in_task_scope",
+        "target_out_of_scope",
+        "risk_above_ceiling",
+        "approval_required",
+        "approval_invalid",
+        "self_approval",
+        "limit_exceeded",
+        "cost_budget_exceeded",
+        "credential_invalid",
+        "credential_revoked",
+        "task_suspended",
+        "rate_limited"
+      ]
+    },
+    "activity_result": {
+      "type": "string",
+      "enum": ["allowed", "denied", "error"]
+    },
+    "cost_unit": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,31}$",
+      "maxLength": 32
+    },
+    "cost_amount": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000000000
+    },
+    "cost_estimate_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "per_call", "per_item"],
+      "properties": {
+        "unit": { "$ref": "#/$defs/cost_unit" },
+        "per_call": { "$ref": "#/$defs/cost_amount" },
+        "per_item": { "$ref": "#/$defs/cost_amount" }
+      }
+    },
+    "cost_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "amount"],
+      "properties": {
+        "unit": { "$ref": "#/$defs/cost_unit" },
+        "amount": { "$ref": "#/$defs/cost_amount" }
+      }
+    },
+    "operation_cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "reserved", "actual", "settled"],
+      "properties": {
+        "unit": { "$ref": "#/$defs/cost_unit" },
+        "reserved": { "$ref": "#/$defs/cost_amount" },
+        "actual": { "anyOf": [{ "$ref": "#/$defs/cost_amount" }, { "type": "null" }] },
+        "settled": { "type": "boolean" }
+      }
+    },
+    "lineage_format": {
+      "type": "string",
+      "enum": ["prov", "mermaid"]
+    },
+    "sha256_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "compact_jws": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+      "maxLength": 16384
+    },
+    "credential_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_actions", "allowed_targets", "risk_ceiling", "preauthorized_actions", "max_items_per_operation"],
+      "properties": {
+        "allowed_actions": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/action_pattern" } },
+        "allowed_targets": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/resource_pattern" } },
+        "risk_ceiling": { "$ref": "#/$defs/risk_tier" },
+        "preauthorized_actions": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/action_pattern" } },
+        "max_items_per_operation": { "type": ["integer", "null"], "minimum": 1 },
+        "max_cost": { "anyOf": [{ "$ref": "#/$defs/cost_limit" }, { "type": "null" }] }
+      }
+    },
+    "credential_link_summary": {
+      "description": "Metadata for one link in a verified credential delegation chain. Never carries the raw signed token.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["iss", "sub", "aud", "jti", "authorized_by", "digest", "exp", "max_delegation_depth", "status"],
+      "properties": {
+        "iss": { "type": "string", "format": "uri", "maxLength": 512 },
+        "sub": { "$ref": "#/$defs/principal" },
+        "aud": { "type": "string", "format": "uri", "maxLength": 512 },
+        "jti": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorized_by": { "$ref": "#/$defs/principal" },
+        "digest": { "$ref": "#/$defs/sha256_digest" },
+        "exp": { "type": "integer", "minimum": 1 },
+        "max_delegation_depth": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "status": { "type": "string", "format": "uri", "maxLength": 512 }
       }
     }
   }

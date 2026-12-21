@@ -1,0 +1,20 @@
+{
+  "protocol_version": "0.1",
+  "id": "act_0123456789abcdef0123",
+  "at": "2026-10-29T04:17:52.064Z",
+  "principal": "demo-agent",
+  "method": "plan.prepare",
+  "grant_id": "grt_0123456789abcdef0123",
+  "task_id": "tsk_0123456789abcdef0123",
+  "plan_id": null,
+  "operation_id": null,
+  "action_id": "issues.delete",
+  "resources": ["issue://issue-tracker/issues/1001"],
+  "arguments_digest": "hmac-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "arguments_bytes": 42,
+  "result": "denied",
+  "error_code": "FORBIDDEN",
+  "denial_reason": "risk_above_ceiling",
+  "flagged": false,
+  "detail": "action risk tier 3 exceeds the grant ceiling 2"
+}

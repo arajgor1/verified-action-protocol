@@ -1,0 +1,62 @@
+{
+  "protocol_version": "0.2",
+  "receipt": {
+    "protocol_version": "0.2",
+    "operation_id": "op_0123456789abcdef",
+    "task_id": "tsk_0123456789abcdef",
+    "action_id": "issues.create",
+    "outcome": "verified",
+    "execution_status": "completed",
+    "verification_status": "passed",
+    "recovery_status": "none",
+    "unresolved": false,
+    "effects": [
+      {
+        "side_effect_id": "issue_created",
+        "item_index": null,
+        "resource_uri": "issue://proj-a/42",
+        "status": "applied",
+        "source_version": "v1",
+        "detail": "created"
+      }
+    ],
+    "checks": [
+      {
+        "id": "issue_exists",
+        "result": "pass",
+        "method": "read_back",
+        "source": "issue-tracker",
+        "source_version": "v1",
+        "evidence_id": "ev_0123456789abcdef",
+        "observed_at": "2026-01-01T00:00:05.000Z",
+        "item_index": null
+      }
+    ],
+    "unverified_effects": [],
+    "recovery": {
+      "modes": ["compensate"],
+      "available": true,
+      "status": "none",
+      "recovery_operation_ids": []
+    },
+    "retry_guidance": {
+      "disposition": "do_not_retry",
+      "explanation": "Operation completed and passed all checks."
+    },
+    "authority": {
+      "grant_id": "grt_0123456789abcdef",
+      "plan_id": "pln_0123456789abcdef",
+      "approval_id": null,
+      "principal": "agent-triage",
+      "credential_chain": {
+        "issuers": ["https://issuer.vap.example"],
+        "jtis": ["cred_0123456789abcdef"],
+        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "generated_at": "2026-01-01T00:00:06.000Z"
+  },
+  "signature": "c2FtcGxlLWhlYWRlcg.c2FtcGxlLXBheWxvYWQ.c2FtcGxlLXNpZ25hdHVyZQ",
+  "issuer": "https://receiver.vap.example",
+  "kid": "sample-ed25519-thumbprint"
+}

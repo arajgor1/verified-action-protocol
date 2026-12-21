@@ -28,7 +28,7 @@ RUN npm prune --omit=dev --ignore-scripts \
 
 # Runtime image for the API, worker jobs, sweeper, migration job and fixture.
 FROM ${NODE_SLIM} AS runtime
-ARG VAP_BUILD_VERSION=0.1.0-rc.1
+ARG VAP_BUILD_VERSION=0.2.0-rc.1
 ARG VAP_BUILD_COMMIT=unknown
 # Debian security updates are applied on top of the pinned base. tini reaps orphaned children so
 # process-group checks see real survivors, not zombies. The npm CLI (and its bundled packages) is
@@ -66,7 +66,7 @@ CMD ["apps/api/dist/main.js"]
 # slim base as the runtime image; Playwright installs only Chromium's own system dependencies
 # (the full node image shipped hundreds of unused packages with open HIGH/CRITICAL findings).
 FROM ${NODE_SLIM} AS worker-browser
-ARG VAP_BUILD_VERSION=0.1.0-rc.1
+ARG VAP_BUILD_VERSION=0.2.0-rc.1
 ARG VAP_BUILD_COMMIT=unknown
 RUN apt-get update \
  && apt-get upgrade -y --no-install-recommends \

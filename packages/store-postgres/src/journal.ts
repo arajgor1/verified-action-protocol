@@ -1,9 +1,12 @@
 import pg from "pg";
 import type { Pool, PoolClient, PoolConfig } from "pg";
 import { PROTOCOL_VERSION, VapError } from "@verified-action-protocol/protocol";
-import type { Approval, EventType, Evidence, Grant, OperationEvent, Task } from "@verified-action-protocol/protocol";
+import type { ActivityRecord, Approval, DenialReason, ErrorCode, EventType, Evidence, Grant, OperationEvent, Task } from "@verified-action-protocol/protocol";
+import { fromMicros, microsToDecimalString, parseDecimalToMicros, toMicros } from "@verified-action-protocol/core";
 import type {
+  ActivityFilter,
   AttemptRow,
+  IssuedCredentialRow,
   Journal,
   JournalTx,
   OperationFilter,
@@ -28,7 +31,7 @@ function isoOrNull(v: unknown): string | null {
 }
 
 function rowToOperation(r: Row): StoredOperation {
-  return {
+  const op: StoredOperation = {
     id: r.id as string,
     plan_id: r.plan_id as string,
     task_id: r.task_id as string,
@@ -56,6 +59,46 @@ function rowToOperation(r: Row): StoredOperation {
     completed_at: isoOrNull(r.completed_at),
     row_revision: r.row_revision as number,
   };
+  if (typeof r.cost_unit === "string") {
+    op.cost = {
+      unit: r.cost_unit,
+      reserved: fromMicros(parseDecimalToMicros(r.cost_reserved as string | number | null)),
+      actual: r.cost_actual === null || r.cost_actual === undefined ? null : fromMicros(parseDecimalToMicros(r.cost_actual as string | number)),
+      settled: Boolean(r.cost_settled),
+    };
+  }
+  return op;
+}
+
+function rowToActivity(r: Row): ActivityRecord {
+  return {
+    protocol_version: PROTOCOL_VERSION,
+    id: r.id as string,
+    at: iso(r.at),
+    principal: r.principal as string,
+    method: r.method as string,
+    grant_id: (r.grant_id as string | null) ?? null,
+    task_id: (r.task_id as string | null) ?? null,
+    plan_id: (r.plan_id as string | null) ?? null,
+    operation_id: (r.operation_id as string | null) ?? null,
+    action_id: (r.action_id as string | null) ?? null,
+    resources: (r.resources as string[]) ?? [],
+    arguments_digest: (r.arguments_digest as string | null) ?? null,
+    arguments_bytes: r.arguments_bytes === null || r.arguments_bytes === undefined ? null : Number(r.arguments_bytes),
+    result: r.result as ActivityRecord["result"],
+    error_code: (r.error_code as ErrorCode | null) ?? null,
+    denial_reason: (r.denial_reason as DenialReason | null) ?? null,
+    flagged: Boolean(r.flagged),
+    detail: (r.detail as string | null) ?? null,
+  };
+}
+
+function rowToTask(r: { body: Task; suspended_at: Date | string | null; suspension_reason: string | null }): Task {
+  if (r.suspended_at !== null && r.suspended_at !== undefined) {
+    return { ...r.body, suspended_at: iso(r.suspended_at), suspension_reason: r.suspension_reason ?? null };
+  }
+  const { suspended_at: _s, suspension_reason: _sr, ...rest } = r.body;
+  return rest;
 }
 
 function rowToEvent(r: Row): OperationEvent {
@@ -67,6 +110,25 @@ function rowToEvent(r: Row): OperationEvent {
     at: iso(r.at),
     actor: r.actor as string,
     data: r.data as Record<string, unknown>,
+  };
+}
+
+function rowToIssuedCredential(r: Row): IssuedCredentialRow {
+  return {
+    jti: r.jti as string,
+    grant_id: (r.grant_id as string | null) ?? null,
+    issuer: r.issuer as string,
+    subject: r.subject as string,
+    audience: r.audience as string,
+    authorized_by: r.authorized_by as string,
+    parent_jti: (r.parent_jti as string | null) ?? null,
+    parent_issuer: (r.parent_issuer as string | null) ?? null,
+    parent_digest: (r.parent_digest as string | null) ?? null,
+    chain_digest: r.chain_digest as string,
+    max_delegation_depth: Number(r.max_delegation_depth),
+    expires_at: iso(r.expires_at),
+    revoked_at: isoOrNull(r.revoked_at),
+    created_at: iso(r.created_at),
   };
 }
 
@@ -132,7 +194,66 @@ class PgTx implements JournalTx {
       next.revoked_at,
       JSON.stringify(next),
     ]);
+    await this.c.query(
+      "UPDATE issued_credentials SET revoked_at = COALESCE(revoked_at, $2) WHERE grant_id = $1",
+      [id, next.revoked_at],
+    );
     return next;
+  }
+
+  // issued credentials (metadata only; never raw JWS)
+  async insertIssuedCredential(row: IssuedCredentialRow): Promise<void> {
+    await this.c.query(
+      `INSERT INTO issued_credentials (
+         jti, grant_id, issuer, subject, audience, authorized_by,
+         parent_jti, parent_issuer, parent_digest, chain_digest,
+         max_delegation_depth, expires_at, revoked_at, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      [
+        row.jti,
+        row.grant_id,
+        row.issuer,
+        row.subject,
+        row.audience,
+        row.authorized_by,
+        row.parent_jti,
+        row.parent_issuer,
+        row.parent_digest,
+        row.chain_digest,
+        row.max_delegation_depth,
+        row.expires_at,
+        row.revoked_at,
+        row.created_at,
+      ],
+    );
+  }
+
+  async getIssuedCredential(jti: string): Promise<IssuedCredentialRow | null> {
+    const r = await this.one<Record<string, unknown>>("SELECT * FROM issued_credentials WHERE jti = $1", [jti]);
+    return r ? rowToIssuedCredential(r) : null;
+  }
+
+  async listIssuedCredentials(grantId?: string): Promise<IssuedCredentialRow[]> {
+    const rows = grantId
+      ? await this.many<Record<string, unknown>>("SELECT * FROM issued_credentials WHERE grant_id = $1 ORDER BY created_at DESC LIMIT 200", [grantId])
+      : await this.many<Record<string, unknown>>("SELECT * FROM issued_credentials ORDER BY created_at DESC LIMIT 200");
+    return rows.map(rowToIssuedCredential);
+  }
+
+  async revokeIssuedCredential(jti: string, at: string): Promise<boolean> {
+    const r = await this.c.query(
+      "UPDATE issued_credentials SET revoked_at = COALESCE(revoked_at, $2) WHERE jti = $1",
+      [jti, at],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async listActiveRevokedCredentials(nowIso: string, limit: number): Promise<{ jti: string; expires_at: string }[]> {
+    const rows = await this.many<{ jti: string; expires_at: Date | string }>(
+      "SELECT jti, expires_at FROM issued_credentials WHERE revoked_at IS NOT NULL AND expires_at > $1 ORDER BY expires_at ASC LIMIT $2",
+      [nowIso, limit],
+    );
+    return rows.map((r) => ({ jti: r.jti, expires_at: iso(r.expires_at) }));
   }
 
   // tasks
@@ -168,7 +289,35 @@ class PgTx implements JournalTx {
   }
 
   async getTask(id: string): Promise<Task | null> {
-    return (await this.one<{ body: Task }>("SELECT body FROM tasks WHERE id = $1", [id]))?.body ?? null;
+    const r = await this.one<{ body: Task; suspended_at: Date | string | null; suspension_reason: string | null }>(
+      "SELECT body, suspended_at, suspension_reason FROM tasks WHERE id = $1",
+      [id],
+    );
+    return r ? rowToTask(r) : null;
+  }
+
+  async listTaskRevisions(taskId: string): Promise<Task[]> {
+    const rows = await this.many<{ body: Task }>(
+      "SELECT body FROM task_revisions WHERE task_id = $1 ORDER BY contract_revision ASC",
+      [taskId],
+    );
+    return rows.map((r) => r.body);
+  }
+
+  async suspendTask(id: string, at: string, reason: string): Promise<Task | null> {
+    const r = await this.one<{ body: Task; suspended_at: Date | string | null; suspension_reason: string | null }>(
+      "UPDATE tasks SET suspended_at = COALESCE(suspended_at, $2), suspension_reason = COALESCE(suspension_reason, $3), updated_at = $2 WHERE id = $1 RETURNING body, suspended_at, suspension_reason",
+      [id, at, reason],
+    );
+    return r ? rowToTask(r) : null;
+  }
+
+  async resumeTask(id: string): Promise<Task | null> {
+    const r = await this.one<{ body: Task; suspended_at: Date | string | null; suspension_reason: string | null }>(
+      "UPDATE tasks SET suspended_at = NULL, suspension_reason = NULL, updated_at = now() WHERE id = $1 RETURNING body, suspended_at, suspension_reason",
+      [id],
+    );
+    return r ? rowToTask(r) : null;
   }
 
   // plans
@@ -181,6 +330,14 @@ class PgTx implements JournalTx {
 
   async getPlan(id: string): Promise<StoredPlan | null> {
     return (await this.one<{ body: StoredPlan }>("SELECT body FROM plans WHERE id = $1", [id]))?.body ?? null;
+  }
+
+  async listPlansForTask(taskId: string, limit = 500): Promise<StoredPlan[]> {
+    const rows = await this.many<{ body: StoredPlan }>(
+      "SELECT body FROM plans WHERE task_id = $1 ORDER BY created_at ASC, id ASC LIMIT $2",
+      [taskId, limit],
+    );
+    return rows.map((r) => r.body);
   }
 
   // approvals
@@ -241,8 +398,9 @@ class PgTx implements JournalTx {
     const r = await this.c.query(
       `INSERT INTO operations (id, plan_id, task_id, task_revision, grant_id, action_id, principal, request_key_digest, request_digest,
          execution_status, verification_status, recovery_status, result_summary, effects, attempts, external_handle, cancel_requested,
-         recovers_operation_id, recovery_operation_ids, error, reconcile_attempts, created_at, updated_at, submitted_at, completed_at, row_revision)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+         recovers_operation_id, recovery_operation_ids, error, reconcile_attempts, created_at, updated_at, submitted_at, completed_at, row_revision,
+         cost_unit, cost_reserved, cost_actual, cost_settled)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
        ON CONFLICT DO NOTHING`,
       [
         op.id,
@@ -271,6 +429,10 @@ class PgTx implements JournalTx {
         op.submitted_at,
         op.completed_at,
         op.row_revision,
+        op.cost?.unit ?? null,
+        op.cost ? microsToDecimalString(toMicros(op.cost.reserved)) : null,
+        op.cost && op.cost.actual !== null ? microsToDecimalString(toMicros(op.cost.actual)) : null,
+        op.cost?.settled ?? false,
       ],
     );
     return r.rowCount === 1;
@@ -285,7 +447,9 @@ class PgTx implements JournalTx {
     const r = await this.one(
       `UPDATE operations SET execution_status = $2, verification_status = $3, recovery_status = $4, result_summary = $5, effects = $6,
          attempts = $7, external_handle = $8, cancel_requested = $9, recovery_operation_ids = $10, error = $11, reconcile_attempts = $12,
-         updated_at = $13, submitted_at = $14, completed_at = $15, row_revision = row_revision + 1
+         updated_at = $13, submitted_at = $14, completed_at = $15,
+         cost_unit = $16, cost_reserved = $17, cost_actual = $18, cost_settled = $19,
+         row_revision = row_revision + 1
        WHERE id = $1 RETURNING *`,
       [
         op.id,
@@ -303,6 +467,10 @@ class PgTx implements JournalTx {
         op.updated_at,
         op.submitted_at,
         op.completed_at,
+        op.cost?.unit ?? null,
+        op.cost ? microsToDecimalString(toMicros(op.cost.reserved)) : null,
+        op.cost && op.cost.actual !== null ? microsToDecimalString(toMicros(op.cost.actual)) : null,
+        op.cost?.settled ?? false,
       ],
     );
     if (!r) throw new VapError("NOT_FOUND", "operation vanished during update");
@@ -341,6 +509,101 @@ class PgTx implements JournalTx {
 
   async listRunningOperationsForGrant(grantId: string): Promise<StoredOperation[]> {
     return (await this.many("SELECT * FROM operations WHERE grant_id = $1 AND execution_status = 'running'", [grantId])).map(rowToOperation);
+  }
+
+  async sumCostForGrant(grantId: string, unit: string): Promise<bigint> {
+    const r = await this.one<{ total: string }>(
+      `SELECT (COALESCE((SELECT SUM(CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END)
+                           FROM operations WHERE grant_id = $1 AND cost_unit = $2), 0)
+             + COALESCE((SELECT SUM(amount) FROM cost_ledger WHERE grant_id = $1 AND unit = $2), 0))::text AS total`,
+      [grantId, unit],
+    );
+    return parseDecimalToMicros(r?.total ?? "0");
+  }
+
+  async sumCostForTask(taskId: string, unit: string): Promise<bigint> {
+    const r = await this.one<{ total: string }>(
+      `SELECT (COALESCE((SELECT SUM(CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END)
+                           FROM operations WHERE task_id = $1 AND cost_unit = $2), 0)
+             + COALESCE((SELECT SUM(amount) FROM cost_ledger WHERE task_id = $1 AND unit = $2), 0))::text AS total`,
+      [taskId, unit],
+    );
+    return parseDecimalToMicros(r?.total ?? "0");
+  }
+
+  // activity (append-only)
+  async insertActivity(a: ActivityRecord): Promise<void> {
+    await this.c.query(
+      `INSERT INTO activity (id, at, principal, method, grant_id, task_id, plan_id, operation_id, action_id,
+         resources, arguments_digest, arguments_bytes, result, error_code, denial_reason, flagged, detail)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [
+        a.id,
+        a.at,
+        a.principal,
+        a.method,
+        a.grant_id,
+        a.task_id,
+        a.plan_id,
+        a.operation_id,
+        a.action_id,
+        a.resources.slice(0, 16),
+        a.arguments_digest,
+        a.arguments_bytes,
+        a.result,
+        a.error_code,
+        a.denial_reason,
+        a.flagged,
+        a.detail,
+      ],
+    );
+  }
+
+  async listActivity(f: ActivityFilter): Promise<ActivityRecord[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (f.principal) {
+      params.push(f.principal);
+      where.push(`principal = $${params.length}`);
+    }
+    if (f.grant_id) {
+      params.push(f.grant_id);
+      where.push(`grant_id = $${params.length}`);
+    }
+    if (f.task_id) {
+      params.push(f.task_id);
+      where.push(`task_id = $${params.length}`);
+    }
+    if (f.flagged !== undefined) {
+      params.push(f.flagged);
+      where.push(`flagged = $${params.length}`);
+    }
+    if (f.result) {
+      params.push(f.result);
+      where.push(`result = $${params.length}`);
+    }
+    params.push(f.limit);
+    const sql = `SELECT * FROM activity ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at DESC, id DESC LIMIT $${params.length}`;
+    return (await this.many(sql, params)).map(rowToActivity);
+  }
+
+  async countRecentDenials(grantId: string, principal: string, sinceIso: string): Promise<number> {
+    const r = await this.one<{ n: string }>(
+      `SELECT count(*)::text AS n FROM activity
+        WHERE grant_id = $1 AND principal = $2 AND result = 'denied'
+          AND method <> 'principal.denials_repeated' AND at >= $3`,
+      [grantId, principal, sinceIso],
+    );
+    return Number(r?.n ?? 0);
+  }
+
+  async lastRepeatedDenialsFlagAt(grantId: string, principal: string, sinceIso: string): Promise<string | null> {
+    const r = await this.one<{ at: Date | string | null }>(
+      `SELECT max(at) AS at FROM activity
+        WHERE grant_id = $1 AND principal = $2 AND method = 'principal.denials_repeated' AND flagged AND at >= $3`,
+      [grantId, principal, sinceIso],
+    );
+    return isoOrNull(r?.at);
   }
 
   // attempts
@@ -549,14 +812,35 @@ class PgTx implements JournalTx {
 
   async purgeResolvedOperations(olderThanIso: string): Promise<number> {
     await this.c.query("DELETE FROM artifacts WHERE created_at < $1", [olderThanIso]);
-    const r = await this.c.query(
-      `DELETE FROM operations
-        WHERE request_key_expired AND completed_at < $1
-          AND execution_status IN ('completed','failed','partial','cancelled')
-          AND recovery_status NOT IN ('requested','running','unknown')`,
+    await this.c.query(
+      `DELETE FROM activity a
+        WHERE a.at < $1
+          AND (a.operation_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM operations o WHERE o.id = a.operation_id AND o.execution_status IN ('queued','running','unknown')
+          ))`,
       [olderThanIso],
     );
-    return r.rowCount ?? 0;
+    // Spent cost moves into the ledger in the same statement, so budgets are unchanged by purging.
+    const r = await this.one<{ n: string }>(
+      `WITH purged AS (
+         DELETE FROM operations
+          WHERE request_key_expired AND completed_at < $1
+            AND execution_status IN ('completed','failed','partial','cancelled')
+            AND recovery_status NOT IN ('requested','running','unknown')
+         RETURNING grant_id, task_id, cost_unit,
+                   CASE WHEN cost_settled THEN COALESCE(cost_actual, 0) ELSE COALESCE(cost_reserved, 0) END AS spent
+       ), ledger AS (
+         INSERT INTO cost_ledger (grant_id, task_id, unit, amount)
+         SELECT grant_id, task_id, cost_unit, SUM(spent) FROM purged
+          WHERE cost_unit IS NOT NULL
+          GROUP BY grant_id, task_id, cost_unit
+         HAVING SUM(spent) > 0
+         ON CONFLICT (grant_id, task_id, unit) DO UPDATE SET amount = cost_ledger.amount + EXCLUDED.amount
+       )
+       SELECT count(*)::text AS n FROM purged`,
+      [olderThanIso],
+    );
+    return Number(r?.n ?? 0);
   }
 }
 

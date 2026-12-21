@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import type { PublicJwk, TrustedIssuerConfig } from "@verified-action-protocol/credentials";
+import type { CostLimit, RiskTier } from "@verified-action-protocol/protocol";
 
 export interface RuntimeConfig {
   env: "development" | "test" | "production";
@@ -27,6 +29,13 @@ export interface RuntimeConfig {
   perPrincipalRps: number;
   claimLeaseMs: number;
   maxReconcileAttempts: number;
+  repeatedDenialsThreshold: number;
+  repeatedDenialsWindowSeconds: number;
+  onRepeatedDenials: "flag" | "suspend_task";
+  signingKeyPem: string | null;
+  retiredSigningKeys: (string | PublicJwk)[];
+  issuerUrl: string | null;
+  trustedIssuers: TrustedIssuerConfig[];
 }
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -62,6 +71,20 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const dispatchMode = (env.VAP_DISPATCH_MODE ?? "inline") as RuntimeConfig["dispatchMode"];
   if (!["inline", "cloud-run-job", "none"].includes(dispatchMode)) throw new Error("VAP_DISPATCH_MODE must be inline, cloud-run-job or none");
   if (dispatchMode === "cloud-run-job" && !env.VAP_WORKER_JOB) throw new Error("VAP_WORKER_JOB is required for cloud-run-job dispatch");
+  const onRepeatedDenials = (env.VAP_ON_REPEATED_DENIALS ?? "flag") as RuntimeConfig["onRepeatedDenials"];
+  if (!["flag", "suspend_task"].includes(onRepeatedDenials)) {
+    throw new Error("VAP_ON_REPEATED_DENIALS must be flag or suspend_task");
+  }
+  const issuerUrlRaw = env.VAP_ISSUER_URL?.trim() || null;
+  if (issuerUrlRaw) {
+    const parsedIssuer = new URL(issuerUrlRaw);
+    if (mode === "production" && parsedIssuer.protocol !== "https:") {
+      throw new Error("VAP_ISSUER_URL must use https in production");
+    }
+  }
+  const signingKeyPem = env.VAP_SIGNING_KEY?.trim() || null;
+  const retiredSigningKeys = parseRetiredKeys(env.VAP_SIGNING_KEYS_RETIRED);
+  const trustedIssuers = parseTrustedIssuers(env.VAP_TRUSTED_ISSUERS, mode === "production");
   const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   return {
     env: mode,
@@ -82,7 +105,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     evidenceBucket: env.VAP_EVIDENCE_BUCKET ?? null,
     bootstrapOperators: list(env.VAP_BOOTSTRAP_OPERATORS),
     bootstrapApprovers: list(env.VAP_BOOTSTRAP_APPROVERS),
-    buildVersion: env.VAP_BUILD_VERSION ?? "0.1.0-rc.1",
+    buildVersion: env.VAP_BUILD_VERSION ?? "0.2.0-rc.1",
     buildCommit: env.VAP_BUILD_COMMIT ?? null,
     imageDigest: env.VAP_IMAGE_DIGEST ?? null,
     maxRequestBytes: 256 * 1024,
@@ -90,7 +113,58 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     perPrincipalRps: Number(env.VAP_PRINCIPAL_RPS ?? 50),
     claimLeaseMs: boundedInt(env.VAP_CLAIM_LEASE_MS, 30_000, 2_000, 600_000, "VAP_CLAIM_LEASE_MS"),
     maxReconcileAttempts: boundedInt(env.VAP_MAX_RECONCILE_ATTEMPTS, 5, 1, 50, "VAP_MAX_RECONCILE_ATTEMPTS"),
+    repeatedDenialsThreshold: boundedInt(env.VAP_REPEATED_DENIALS_THRESHOLD, 5, 1, 1000, "VAP_REPEATED_DENIALS_THRESHOLD"),
+    repeatedDenialsWindowSeconds: boundedInt(env.VAP_REPEATED_DENIALS_WINDOW_SECONDS, 600, 10, 86400, "VAP_REPEATED_DENIALS_WINDOW_SECONDS"),
+    onRepeatedDenials,
+    signingKeyPem,
+    retiredSigningKeys,
+    issuerUrl: issuerUrlRaw,
+    trustedIssuers,
   };
+}
+
+function parseRetiredKeys(raw: string | undefined): (string | PublicJwk)[] {
+  if (!raw || !raw.trim()) return [];
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) throw new Error("VAP_SIGNING_KEYS_RETIRED must be a JSON array");
+  return parsed as (string | PublicJwk)[];
+}
+
+function parseTrustedIssuers(raw: string | undefined, requireHttps: boolean): TrustedIssuerConfig[] {
+  if (!raw || !raw.trim()) return [];
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) throw new Error("VAP_TRUSTED_ISSUERS must be a JSON array");
+  return parsed.map((entry, idx) => {
+    if (!entry || typeof entry !== "object") throw new Error(`VAP_TRUSTED_ISSUERS[${idx}] must be an object`);
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.issuer !== "string" || !obj.issuer.trim()) throw new Error(`VAP_TRUSTED_ISSUERS[${idx}].issuer is required`);
+    const issUrl = new URL(obj.issuer);
+    if (requireHttps && issUrl.protocol !== "https:") throw new Error(`VAP_TRUSTED_ISSUERS[${idx}].issuer must use https in production`);
+    const capRaw = (obj.cap && typeof obj.cap === "object" ? obj.cap : obj) as Record<string, unknown>;
+    const maxRisk = capRaw.max_risk_ceiling;
+    if (typeof maxRisk !== "number" || !Number.isInteger(maxRisk) || maxRisk < 0 || maxRisk > 3) {
+      throw new Error(`VAP_TRUSTED_ISSUERS[${idx}].cap.max_risk_ceiling must be 0..3`);
+    }
+    if (!Array.isArray(capRaw.allowed_actions) || capRaw.allowed_actions.length === 0) {
+      throw new Error(`VAP_TRUSTED_ISSUERS[${idx}].cap.allowed_actions must be a non-empty array`);
+    }
+    if (!Array.isArray(capRaw.allowed_targets) || capRaw.allowed_targets.length === 0) {
+      throw new Error(`VAP_TRUSTED_ISSUERS[${idx}].cap.allowed_targets must be a non-empty array`);
+    }
+    const cfg: TrustedIssuerConfig = {
+      issuer: obj.issuer.trim().replace(/\/+$/, ""),
+      ...(typeof obj.jwks_url === "string" ? { jwks_url: obj.jwks_url } : {}),
+      ...(typeof obj.status_url === "string" ? { status_url: obj.status_url } : {}),
+      cap: {
+        max_risk_ceiling: maxRisk as RiskTier,
+        allowed_actions: capRaw.allowed_actions as string[],
+        allowed_targets: capRaw.allowed_targets as string[],
+        ...(capRaw.max_items_per_operation !== undefined ? { max_items_per_operation: capRaw.max_items_per_operation as number | null } : {}),
+        ...(capRaw.max_cost !== undefined ? { max_cost: capRaw.max_cost as CostLimit | null } : {}),
+      },
+    };
+    return cfg;
+  });
 }
 
 function boundedInt(v: string | undefined, d: number, min: number, max: number, name: string): number {

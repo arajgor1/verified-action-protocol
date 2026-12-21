@@ -1,8 +1,9 @@
 // Enumerations mirrored from schemas/common.schema.json. tests/unit/schema-drift.test.ts
 // fails if these arrays and the schema enums diverge.
 
-export const PROTOCOL_VERSION = "0.1" as const;
-export const SUPPORTED_PROTOCOL_VERSIONS = ["0.1"] as const;
+export const PROTOCOL_VERSION = "0.2" as const;
+export const SUPPORTED_PROTOCOL_VERSIONS = ["0.1", "0.2"] as const;
+export type ProtocolVersion = (typeof SUPPORTED_PROTOCOL_VERSIONS)[number];
 export const API_VERSION = "v1" as const;
 
 export const EXECUTION_STATUSES = ["queued", "running", "completed", "failed", "partial", "unknown", "cancelled"] as const;
@@ -67,6 +68,10 @@ export const ERROR_CODES = [
   "OUTCOME_UNKNOWN",
   "CONFLICT",
   "UNSUPPORTED_PROTOCOL_VERSION",
+  "CREDENTIAL_INVALID",
+  "ISSUER_UNTRUSTED",
+  "CREDENTIAL_REVOKED",
+  "CREDENTIAL_STATUS_UNAVAILABLE",
   "UNAVAILABLE",
   "INTERNAL",
 ] as const;
@@ -74,6 +79,32 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export const PREDICATE_OPS = ["eq", "neq", "in", "not_in", "exists", "not_exists", "range", "length_range", "all", "any"] as const;
 export type PredicateOp = (typeof PREDICATE_OPS)[number];
+
+export const DENIAL_REASONS = [
+  "principal_mismatch",
+  "grant_revoked",
+  "grant_expired",
+  "action_not_in_grant",
+  "action_not_in_task_scope",
+  "target_out_of_scope",
+  "risk_above_ceiling",
+  "approval_required",
+  "approval_invalid",
+  "self_approval",
+  "limit_exceeded",
+  "cost_budget_exceeded",
+  "credential_invalid",
+  "credential_revoked",
+  "task_suspended",
+  "rate_limited",
+] as const;
+export type DenialReason = (typeof DENIAL_REASONS)[number];
+
+export const ACTIVITY_RESULTS = ["allowed", "denied", "error"] as const;
+export type ActivityResult = (typeof ACTIVITY_RESULTS)[number];
+
+export const LINEAGE_FORMATS = ["prov", "mermaid"] as const;
+export type LineageFormat = (typeof LINEAGE_FORMATS)[number];
 
 export const EVENT_TYPES = [
   "operation.accepted",

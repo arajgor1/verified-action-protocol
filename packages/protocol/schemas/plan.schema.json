@@ -79,6 +79,7 @@
       }
     },
     "recovery_of": { "anyOf": [{ "$ref": "common.schema.json#/$defs/id" }, { "type": "null" }] },
+    "cost_estimate": { "anyOf": [{ "$ref": "common.schema.json#/$defs/cost_limit" }, { "type": "null" }] },
     "extensions": { "$ref": "common.schema.json#/$defs/extensions" }
   }
 }

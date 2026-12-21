@@ -17,6 +17,10 @@ const DEFAULTS: Record<ErrorCode, { status: number; retry: RetryDisposition }> =
   OUTCOME_UNKNOWN: { status: 409, retry: "reconcile_first" },
   CONFLICT: { status: 409, retry: "fix_request" },
   UNSUPPORTED_PROTOCOL_VERSION: { status: 400, retry: "fix_request" },
+  CREDENTIAL_INVALID: { status: 403, retry: "do_not_retry" },
+  ISSUER_UNTRUSTED: { status: 403, retry: "do_not_retry" },
+  CREDENTIAL_REVOKED: { status: 403, retry: "do_not_retry" },
+  CREDENTIAL_STATUS_UNAVAILABLE: { status: 503, retry: "retry_with_same_key" },
   UNAVAILABLE: { status: 503, retry: "retry_with_same_key" },
   INTERNAL: { status: 500, retry: "retry_with_same_key" },
 };

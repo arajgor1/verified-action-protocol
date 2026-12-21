@@ -25,6 +25,9 @@ test("TypeScript enums match the JSON Schema enums exactly (no drift)", () => {
     ["recovery_mode", P.RECOVERY_MODES],
     ["retry_disposition", P.RETRY_DISPOSITIONS],
     ["error_code", P.ERROR_CODES],
+    ["denial_reason", P.DENIAL_REASONS],
+    ["activity_result", P.ACTIVITY_RESULTS],
+    ["lineage_format", P.LINEAGE_FORMATS],
   ];
   for (const [def, values] of pairs) assert.deepEqual(common[def].enum, [...values], def);
   const eventEnum = ((schemas["event.schema.json"].properties as Record<string, { enum?: string[] }>).type).enum;
@@ -39,7 +42,7 @@ test("every schema compiles under strict mode with a pinned draft", () => {
     assert.match(String(s.$id), /^https:\/\/schemas\.vap\.invalid\/0\.1\//, file);
   }
   const v = schemaValidator();
-  for (const name of ["task", "observation", "action", "plan", "operation", "evidence", "grant", "approval", "event"] as SchemaName[]) {
+  for (const name of ["task", "observation", "action", "plan", "operation", "evidence", "grant", "approval", "event", "activity", "grant_credential", "status_list", "signed_receipt"] as SchemaName[]) {
     assert.ok(Array.isArray(v.check(name, {})), name);
   }
 });
@@ -71,5 +74,7 @@ test("requests reject unknown and identity fields", () => {
 
 test("unsupported protocol versions produce a compatibility error", () => {
   assert.throws(() => P.assertProtocolVersion({ protocol_version: "1.0" }), (e: unknown) => e instanceof P.VapError && e.code === "UNSUPPORTED_PROTOCOL_VERSION");
+  assert.throws(() => P.assertProtocolVersion({ protocol_version: "0.3" }), (e: unknown) => e instanceof P.VapError && e.code === "UNSUPPORTED_PROTOCOL_VERSION");
   assert.doesNotThrow(() => P.assertProtocolVersion({ protocol_version: "0.1" }));
+  assert.doesNotThrow(() => P.assertProtocolVersion({ protocol_version: "0.2" }));
 });
