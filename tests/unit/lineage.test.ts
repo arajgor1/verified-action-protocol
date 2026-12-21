@@ -74,9 +74,11 @@ function fixedTaskInput(): TaskLineageInput {
     plan_digest: plan.digest,
     decision: "approved",
     approver: "human-reviewer",
+    approved_scope: { action_id: plan.action_id, risk_tier: 2, resource_uris: ["issue://tracker/issues/*"] },
     note: "looks good",
     created_at: "2026-12-20T00:02:30.000Z",
     expires_at: "2026-12-20T00:12:30.000Z",
+    single_use: true,
     consumed_by_operation_id: "op_fixed0001",
   };
   const op: StoredOperation = {
@@ -144,7 +146,7 @@ function fixedTaskInput(): TaskLineageInput {
       result: "pass",
       method: "read_back",
       freshness: "fresh",
-      independence: "destination_readback",
+      independence: "same_process",
       source: "http.issue_tracker:readback",
       source_version: "1",
       observed_at: "2026-12-20T00:03:09.000Z",

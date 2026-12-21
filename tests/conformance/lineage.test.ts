@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { demoToken, renderLineageHtml } from "@verified-action-protocol/sdk";
+import { renderLineageHtml } from "@verified-action-protocol/sdk";
 import { key, ownerCheck, ROOT, startHarness } from "../helpers/harness.ts";
 import type { Harness } from "../helpers/harness.ts";
 import { assertValidProvJson } from "../helpers/prov-schema.ts";
@@ -97,8 +97,7 @@ describe("ADR 0010 task lineage export", () => {
       const provPath = path.join(tmp, "lost-reply.prov.json");
       await runCli(["lineage", "export", "--task", task.id, "--html", htmlPath, "--format", "prov", "--out", provPath], {
         VAP_URL: h.apiUrl,
-        VAP_TOKEN_SOURCE: "env",
-        VAP_TOKEN: demoToken("demo-agent"),
+        VAP_TOKEN_SOURCE: "demo:demo-agent",
       });
       assert.ok(existsSync(htmlPath), "CLI must write offline HTML file");
       assert.ok(existsSync(provPath), "CLI must write PROV-JSON file");
