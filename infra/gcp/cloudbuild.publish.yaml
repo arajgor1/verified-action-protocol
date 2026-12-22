@@ -11,6 +11,8 @@
 #                   packages to ghcr.io
 #   _NPM_SECRET     an npm access token that may publish the @verified-action-protocol packages
 # Neither value is printed; both files are removed at the end of the build.
+# _NPM_MODE=manual skips npm here (no npm secret is read): the maintainer publishes the checked
+# tarballs with an interactive, two-factor npm login, and the plan lists what to publish.
 substitutions:
   _RUN_ID: manual
   _COMMIT_SHA: unknown
@@ -23,8 +25,9 @@ substitutions:
   _DRYRUN_IMAGE_DST: ""
   _GITHUB_SECRET: ""
   _NPM_SECRET: ""
+  _NPM_MODE: token
   _VERSION: 0.2.0-rc.1
-  _EXPECTED_DIGEST: sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849
+  _EXPECTED_DIGEST: sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746
   _NODE: node:24.21.0-bookworm@sha256:3d27e5c11e5786e309ec3e03f93ae536eb36e6e5eb3714d5eb3300a36157add0
   _GCLOUD: gcr.io/google.com/cloudsdktool/google-cloud-cli:563.0.0-slim@sha256:fa5e64b16a2ec1679c7c08a69b3ca8a588d3b042b602b69667f4d30eb49f2bcf
 
@@ -35,6 +38,7 @@ options:
     - VAP_PRIVATE_LITERALS=${PROJECT_ID},${PROJECT_NUMBER}
     - VAP_RUN_ID=${_RUN_ID}
     - DRY_RUN=${_DRY_RUN}
+    - NPM_MODE=${_NPM_MODE}
     - VERSION=${_VERSION}
     - TAG=v${_VERSION}
     - REPO=${_GITHUB_REPO}
@@ -69,8 +73,9 @@ steps:
           mkdir -p .secrets && chmod 700 .secrets
           ( umask 077
             gcloud secrets versions access "${_GITHUB_SECRET}" > .secrets/github
-            gcloud secrets versions access "${_NPM_SECRET}" > .secrets/npm )
-          test -s .secrets/github && test -s .secrets/npm
+            if [ "$$NPM_MODE" = token ]; then gcloud secrets versions access "${_NPM_SECRET}" > .secrets/npm; fi )
+          test -s .secrets/github
+          if [ "$$NPM_MODE" = token ]; then test -s .secrets/npm; fi
           echo "tokens read from Secret Manager (not printed)"
         fi
 
@@ -108,7 +113,8 @@ steps:
           else echo "$$SCOPE/$$p@$$VERSION exists with different content; refusing to overwrite" >&2; exit 1; fi
         done
         sed 's/^/  npm /' reports/npm-plan.txt | tee -a reports/plan.txt
-        if [ "$$DRY_RUN" != 1 ]; then
+        case "$$NPM_MODE" in token|manual) ;; *) echo "_NPM_MODE must be token or manual" >&2; exit 1 ;; esac
+        if [ "$$DRY_RUN" != 1 ] && [ "$$NPM_MODE" = token ]; then
           printf '//registry.npmjs.org/:_authToken=%s\n' "$$(cat .secrets/npm)" > .secrets/npmrc
           npm whoami --userconfig .secrets/npmrc >/dev/null
           npm org ls verified-action-protocol --userconfig .secrets/npmrc >/dev/null
@@ -191,6 +197,11 @@ steps:
       - |
         set -euo pipefail
         [ "$$DRY_RUN" = 1 ] && { echo "dry run: would publish $$(grep -c ' publish$$' reports/npm-plan.txt || true) packages with --tag next --access public"; exit 0; }
+        if [ "$$NPM_MODE" = manual ]; then
+          echo "npm left to the maintainer (two-factor login); publish in this order with --access public --tag next:" | tee reports/npm-published.txt
+          grep ' publish$$' reports/npm-plan.txt | while read -r p _; do echo "  verified-action-protocol-$$p-$$VERSION.tgz"; done | tee -a reports/npm-published.txt
+          exit 0
+        fi
         while read -r p action; do
           [ "$$action" = publish ] || { echo "$$SCOPE/$$p@$$VERSION identical; skipped"; continue; }
           # The ./ prefix keeps npm from reading "assets/<file>" as a GitHub owner/repo shorthand.

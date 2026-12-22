@@ -155,8 +155,8 @@ case "$cmd" in
     [[ "$GHREPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "--repo must be <owner>/<repository>" >&2; exit 2; }
     [[ "$IMGDST" =~ ^ghcr\.io/[a-z0-9-]+/[a-z0-9._-]+$ ]] || { echo "--image-dst must be ghcr.io/<owner>/<name>, without tag or digest" >&2; exit 2; }
     if [ "$DRY" = 0 ]; then
-      [[ "${VAP_GITHUB_SECRET:-}" =~ ^projects/[^/]+/secrets/[^/]+/versions/[^/]+$ && "${VAP_NPM_SECRET:-}" =~ ^projects/[^/]+/secrets/[^/]+/versions/[^/]+$ ]]         || { echo "--for-real needs VAP_GITHUB_SECRET and VAP_NPM_SECRET (secret version resource names)" >&2; exit 2; }
+      [[ "${VAP_GITHUB_SECRET:-}" =~ ^projects/[^/]+/secrets/[^/]+/versions/[^/]+$ && ( "${VAP_NPM_MODE:-token}" = manual || "${VAP_NPM_SECRET:-}" =~ ^projects/[^/]+/secrets/[^/]+/versions/[^/]+$ ) ]]         || { echo "--for-real needs VAP_GITHUB_SECRET and VAP_NPM_SECRET (secret version resource names)" >&2; exit 2; }
     fi
-    archive history; submit infra/gcp/cloudbuild.publish.yaml "_RUN_ID=$RUN_ID,_COMMIT_SHA=$COMMIT,_IMAGE=$IMAGE,_PACKAGES=$PACKAGES,_DRY_RUN=$DRY,_DRYRUN_IMAGE_DST=$DRYDST,_GITHUB_REPO=$GHREPO,_IMAGE_DST=$IMGDST,_GITHUB_SECRET=${VAP_GITHUB_SECRET:-},_NPM_SECRET=${VAP_NPM_SECRET:-}" ;;
+    archive history; submit infra/gcp/cloudbuild.publish.yaml "_RUN_ID=$RUN_ID,_COMMIT_SHA=$COMMIT,_IMAGE=$IMAGE,_PACKAGES=$PACKAGES,_DRY_RUN=$DRY,_DRYRUN_IMAGE_DST=$DRYDST,_GITHUB_REPO=$GHREPO,_IMAGE_DST=$IMGDST,_GITHUB_SECRET=${VAP_GITHUB_SECRET:-},_NPM_SECRET=${VAP_NPM_SECRET:-},_NPM_MODE=${VAP_NPM_MODE:-token}" ;;
   *) sed -n '2,26p' "$0"; exit 2 ;;
 esac

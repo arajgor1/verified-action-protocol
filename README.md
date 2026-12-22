@@ -139,7 +139,7 @@ docker compose -f examples/quickstart/compose.yaml down -v
 
 The quickstart is for evaluation only: demo authentication (accepted only on the API container's
 loopback interface), a fixed demo digest key and a synthetic destination. The image
-(`ghcr.io/arajgor1/verified-action-protocol@sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849`)
+(`ghcr.io/arajgor1/verified-action-protocol@sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746`)
 is `linux/amd64` and was tested on an x86-64 Linux Docker host. Other platforms, such as Docker
 Desktop on Apple silicon under emulation, are untested.
 
@@ -179,7 +179,7 @@ With the quickstart runtime from [Try VAP](#try-vap):
 docker compose -f examples/quickstart/compose.yaml run --rm connect
 ```
 
-This installs `@verified-action-protocol/sdk@0.1.0-rc.1` from npm in a throwaway Node.js 24
+This installs `@verified-action-protocol/sdk@0.2.0-rc.1` from npm in a throwaway Node.js 24
 container and runs [`examples/connect/index.mjs`](examples/connect/index.mjs): one action from
 request to `outcome=verified`. The core of it:
 
@@ -197,7 +197,7 @@ console.log(done.outcome);                                       // "verified" o
 In your own project:
 
 ```bash
-npm install @verified-action-protocol/sdk@0.1.0-rc.1
+npm install @verified-action-protocol/sdk@0.2.0-rc.1
 ```
 
 Next steps:
@@ -256,7 +256,7 @@ duplication.
 
 Details: [benchmark results](docs/demo/ci-failure-results.md), the
 [CI-failure demo](docs/demo/ci-failure.md) (one verified issue from a failed build, even after a
-lost reply or a crash), the [release notes](docs/release-notes-0.1.0-rc.1.md) and the
+lost reply or a crash), the [release notes](docs/release-notes-0.2.0-rc.1.md) and the
 [limitations](docs/limitations.md). Package checksums, SBOM and scan reports are attached to the
 GitHub release.
 
@@ -264,9 +264,9 @@ GitHub release.
 
 **Deploying.** The supported path is the image by digest as separate Docker containers
 (migration job, API, worker) with PostgreSQL and an OIDC issuer:
-[deployment-docker.md](docs/deployment-docker.md). The image's residual vulnerabilities are
-accepted only under these deployment restrictions: non-root, no privileged mode, no added
-capabilities or host devices, no root commands in the container, and limits on command recipes
+[deployment-docker.md](docs/deployment-docker.md). Run it under these deployment restrictions:
+non-root, no privileged mode, no added capabilities or host devices, no root commands in the
+container, and limits on command recipes
 ([security decision record](docs/security/runtime-decision-record.md)).
 
 **What VAP does not do.** No universal undo, no exactly-once remote side effects, no automatic
@@ -286,9 +286,9 @@ same process is not organizational or cryptographic independence; evidence recor
 - **Not run:** the workflow against a real GitHub repository, and any comparison with
   model-driven agents.
 - **Browser adapter and worker-browser image:** experimental, excluded from the release.
-- **Residual CVEs:** 12 unfixed upstream findings in the image's Debian base, none with a fix
-  available; 3 not affected, 9 accepted as exceptions under the restrictions above. Review date
-  2027-01-28.
+- **Known vulnerabilities:** the runtime image is built on Red Hat UBI 10 minimal and scanned with
+  no known vulnerabilities at release, at any severity. The experimental worker-browser image still
+  carries unfixed findings in its Debian base.
 - **No public build provenance** for the npm packages or the image.
 - The name "VAP" is provisional.
 

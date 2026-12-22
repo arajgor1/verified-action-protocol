@@ -11,7 +11,7 @@ docker compose -f examples/quickstart/compose.yaml run --rm connect
 ```
 
 This starts a throwaway Node.js 24 container next to the runtime, installs
-`@verified-action-protocol/sdk@0.1.0-rc.1` from npm and runs
+`@verified-action-protocol/sdk@0.2.0-rc.1` from npm and runs
 [`examples/connect/index.mjs`](../examples/connect/index.mjs). Expected output (identifiers
 differ per run):
 
@@ -49,11 +49,11 @@ deployment with OIDC authentication ([deployment-docker.md](deployment-docker.md
 Use it in your own project:
 
 ```bash
-npm install @verified-action-protocol/sdk@0.1.0-rc.1
+npm install @verified-action-protocol/sdk@0.2.0-rc.1
 ```
 
 Node.js 24 is required. Name the version: release candidates are published under the `next`
-dist-tag (`0.1.0-rc.1` is also `latest`, as the first release). **Do not install `@vap/*`:** that npm scope belongs to an unrelated publisher.
+dist-tag, so install it by its exact version. **Do not install `@vap/*`:** that npm scope belongs to an unrelated publisher.
 
 ## Authentication
 

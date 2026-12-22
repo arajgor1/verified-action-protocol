@@ -14,7 +14,7 @@
 name: vap-quickstart
 
 x-vap: &vap
-  image: ${VAP_IMAGE:-ghcr.io/arajgor1/verified-action-protocol@sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849}
+  image: ${VAP_IMAGE:-ghcr.io/arajgor1/verified-action-protocol@sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746}
   user: "1000:1000"
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]

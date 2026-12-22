@@ -1,11 +1,11 @@
-# Deploy with Docker (supported path for 0.1.0-rc.1)
+# Deploy with Docker (supported path for 0.2.0-rc.1)
 
 The supported deployment for this release is the runtime image, by digest, as separate
 containers on a Docker host: a migration job, the API and a worker, with PostgreSQL and an OIDC
 issuer you provide. The managed Google Cloud path is experimental ([below](#managed-google-cloud-experimental)).
 
 ```text
-image: ghcr.io/arajgor1/verified-action-protocol@sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849
+image: ghcr.io/arajgor1/verified-action-protocol@sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746
 ```
 
 ## What was validated, and what was not
@@ -31,8 +31,9 @@ Not validated for this release:
 
 ## Required restrictions
 
-The image's unfixed upstream CVEs are assessed as acceptable for this digest only under these
-conditions ([security/runtime-decision-record.md](security/runtime-decision-record.md#deployment-restrictions-that-are-not-enforced-by-the-image)):
+The 0.2.0-rc.1 image scanned with no known vulnerabilities at release. These conditions are still
+the supported way to run it: they keep a margin if new findings appear in the base image
+([security/runtime-decision-record.md](security/runtime-decision-record.md#deployment-restrictions-that-are-not-enforced-by-the-image)):
 - run every VAP container as the image's non-root user (uid 1000): no `--user 0`, no
   `--privileged`, no added capabilities, no host devices, no root commands inside the container
   (`docker exec -u 0`), no host `nsenter` into it;
@@ -81,7 +82,7 @@ loopback destinations.
 **3. Migrate**, as the migrator:
 
 ```bash
-IMAGE=ghcr.io/arajgor1/verified-action-protocol@sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849
+IMAGE=ghcr.io/arajgor1/verified-action-protocol@sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746
 docker run --rm --cap-drop ALL --security-opt no-new-privileges \
   -e VAP_MIGRATION_DATABASE_URL=postgres://vap_migrator:<migrator password>@<db host>:5432/vap \
   "$IMAGE" packages/store-postgres/dist/migrate-cli.js

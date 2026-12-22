@@ -43,7 +43,7 @@ Docker with Compose v2 is all you need. Details: the [README](../README.md),
 - **npm packages 0.2.0-rc.1** under `@verified-action-protocol`: protocol, credentials (new),
   core, SDK (client and `vap` CLI), PostgreSQL store and adapters. **Do not install `@vap/*`:**
   that scope belongs to an unrelated publisher.
-- **Container image:** `ghcr.io/arajgor1/verified-action-protocol@sha256:caab1c4744ee153d02fbb93b31beb3904609d53b6bb084f94d99fc700b85160a`
+- **Container image:** `ghcr.io/arajgor1/verified-action-protocol@sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746`
   (`linux/amd64`, tag `0.2.0-rc.1`), with SBOM and license inventory attached to the release.
 - **Database migrations** `0002` to `0004` (activity record, credentials registry, cost ledger),
   applied automatically by the migration job.
@@ -59,13 +59,24 @@ Docker with Compose v2 is all you need. Details: the [README](../README.md),
   unreachable revocation list, issuer key rotation, cost caps under concurrent acceptance and
   lineage exports validated against PROV-JSON.
 - **Release gates:** secret and identifier scans of the source, its history, every package and
-  the schema bundle; image scans with 0 fixable HIGH or CRITICAL findings; the package tarballs
-  installed into an empty project; the CI-failure demo and fault scenarios run with the API and
-  worker taken from the release image.
+  the schema bundle; an image scan with no findings at any severity; the package tarballs
+  installed into an empty project; the CI-failure demo and all nine fault scenarios run with the
+  API and worker taken from the release image; the ephemeral staging rehearsal (migrations,
+  unsafe-configuration refusals, OIDC checks, restart recovery) on the release image digest; and
+  both quickstart commands run unchanged against the release image and package tarballs.
 
 ## Security notes
 
-SECURITY-NOTES-PENDING
+The runtime image is now built on **Red Hat Universal Base Image 10 minimal** with Node.js 24.24.0,
+instead of Debian 12 slim. The Debian base carried unfixed HIGH and CRITICAL findings in system
+packages VAP never uses; the UBI 10 image scanned with **no known vulnerabilities at any
+severity**, so no exceptions are recorded for it
+([decision record](security/runtime-decision-record.md#020-rc1)). npm and development tools are
+removed from the image, it runs as uid 1000 with no setuid or setgid files, and its base-image
+product labels are replaced so it does not present itself as a Red Hat product. `cross-spawn`
+(through the MCP SDK) is pinned to 7.1.1 for CVE-2026-137197, -137198 and -137199. The
+[deployment restrictions](security/runtime-decision-record.md#deployment-restrictions-that-are-not-enforced-by-the-image)
+still apply. The experimental worker-browser image keeps its Debian base and its unfixed findings.
 
 ## Limitations
 

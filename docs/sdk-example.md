@@ -6,7 +6,7 @@ The packages are published on npm under the `@verified-action-protocol` scope. *
 ## Install
 
 ```bash
-npm install @verified-action-protocol/sdk@0.1.0-rc.1 @verified-action-protocol/adapters@0.1.0-rc.1
+npm install @verified-action-protocol/sdk@0.2.0-rc.1 @verified-action-protocol/adapters@0.2.0-rc.1
 ```
 
 Release candidates are published under the `next` dist-tag, so name the version (or `@next`).

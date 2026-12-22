@@ -9,7 +9,7 @@ substitutions:
   _EVIDENCE_BUCKET: set-by-operator
   _IMAGE: ""
   _PACKAGES: ""
-  _EXPECTED_DIGEST: sha256:d79c04bd44775e65750fe909f3194ca74ef9c796f10e8995aedb6a9d2c864849
+  _EXPECTED_DIGEST: sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746
   _DOCKER: gcr.io/cloud-builders/docker@sha256:0aca0f95e1ba8f9107263d3e9782d5ce99a5b60d35b3f8985e4534b65552636f
   _GCLOUD: gcr.io/google.com/cloudsdktool/google-cloud-cli:563.0.0-slim@sha256:fa5e64b16a2ec1679c7c08a69b3ca8a588d3b042b602b69667f4d30eb49f2bcf
 

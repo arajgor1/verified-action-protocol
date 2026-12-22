@@ -1,4 +1,26 @@
-# Runtime image: security decision record (0.1.0-rc.1)
+# Runtime image: security decision record
+
+## 0.2.0-rc.1
+
+**Maintainer decision (2026-12-22): no exceptions are needed for this image.** The Debian 12 slim
+base of the first 0.2 build carried 7 unfixed HIGH/CRITICAL CVEs in system packages VAP never runs
+(zlib, systemd libraries, Perl, dpkg, gzip, ncurses, acl). Rather than accept them again, the
+runtime image was moved to Red Hat UBI 10 minimal with Node.js 24, which scanned with no known
+vulnerabilities. The deployment restrictions below still apply: they keep a margin if findings
+appear later.
+
+| Item | Value |
+|---|---|
+| Image | `<registry>/vap/vap@sha256:a80c0a083d4f4420733e815efd639b561a39593e3a2b2860f641e92e515d2746` (supported runtime image), built from `14c94bb`; published as `ghcr.io/arajgor1/verified-action-protocol` with the same digest |
+| Base | `registry.access.redhat.com/ubi10/nodejs-24-minimal@sha256:9664873d…` (RHEL 10.3, Node.js 24.24.0), freely redistributable under the UBI EULA; UBI security updates applied at build time |
+| Findings | Trivy inventory of release `aaa5f71f`: **0 findings at any severity** (CRITICAL, HIGH, MEDIUM, LOW). The release gate fails on fixable HIGH/CRITICAL findings and on secrets |
+| Evidence | read-only inspection `9ecaadf5`, run inside the image as its default user: uid/gid 1000, no setuid/setgid files, npm and nodemon removed (only the `nodejs24` runtime packages remain), tini 0.19.0 as init, `/app` owned by 1000:1000, the runtime modules load; base-image comparison `ad1ccbf1`. Image gate `56b3afb0` (CI-failure demo and all nine fault scenarios with the API and worker from this image; an earlier run, `28319efd`, failed once with a rate-limit error in one scenario that did not recur and whose cause was not established). Staging rehearsal `1fcf2940` on this digest (migrations as a schema-owning role, unsafe-configuration refusals, OIDC checks, SIGKILL restart recovery) |
+| Labels | the base image's Red Hat product labels (name, vendor, maintainer, component, version and others) are replaced so the image does not present itself as a Red Hat product; the UBI license-terms label is kept |
+| Trade-off | the image is larger (about 240 MB base) and keeps a shell and `microdnf`; operators who add tools for CLI recipes must keep to the restrictions below |
+
+The record for 0.1.0-rc.1 follows; it applies only to that image.
+
+## 0.1.0-rc.1
 
 **Maintainer decision (2026-10-28): accepted for the experimental release, for this exact image digest
 only, under the deployment restrictions below.** The three "component absent" findings are

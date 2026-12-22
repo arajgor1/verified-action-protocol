@@ -54,6 +54,12 @@ All notable changes are recorded here. The protocol is experimental until 1.0.
 - The public status list is cached for up to 5 s; rate-limited requests are summarised in the
   activity record (one row per principal per minute).
 
+### Changed for the release
+- The runtime image is built on Red Hat UBI 10 minimal with Node.js 24.24.0 instead of Debian 12
+  slim, which removes the 7 unfixed HIGH/CRITICAL findings of the Debian base; npm and nodemon are
+  removed and the image runs as uid 1000.
+- `cross-spawn` is pinned to 7.1.1 (CVE-2026-137197, CVE-2026-137198, CVE-2026-137199).
+
 ## 0.1.0-rc.1 (experimental)
 
 ### Added
