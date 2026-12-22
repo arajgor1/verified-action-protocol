@@ -10,6 +10,7 @@
   "images": {
     "node_slim": "node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20",
     "node_full": "node:24.21.0-bookworm@sha256:3d27e5c11e5786e309ec3e03f93ae536eb36e6e5eb3714d5eb3300a36157add0",
+    "runtime_base": "registry.access.redhat.com/ubi10/nodejs-24-minimal@sha256:9664873d9beab59b0be7f099115efd4cca16163b57ce40875ed98dd69063aff8 (Node.js 24.24.0, RHEL 10.3; from 0.2.0-rc.1)",
     "postgres": "postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3",
     "docker_builder": "gcr.io/cloud-builders/docker@sha256:0aca0f95e1ba8f9107263d3e9782d5ce99a5b60d35b3f8985e4534b65552636f",
     "gcloud": "gcr.io/google.com/cloudsdktool/google-cloud-cli:563.0.0-slim@sha256:fa5e64b16a2ec1679c7c08a69b3ca8a588d3b042b602b69667f4d30eb49f2bcf",
